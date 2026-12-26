@@ -1,5 +1,6 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
 pub mod bar;
+pub mod calendar;
 pub mod clips;
 pub mod home;
 pub mod menu;
@@ -7,6 +8,8 @@ pub mod quick;
 pub mod settings;
 pub mod start;
 pub mod switcher;
+pub mod system_tray;
+pub mod tray;
 pub mod update;
 pub mod welcome;
 pub mod widgets;
@@ -42,6 +45,8 @@ pub mod topic {
     pub const VIEW: u32 = 1 << 22;
     pub const UPDATE: u32 = 1 << 23;
     pub const PLAYERS: u32 = 1 << 24;
+    pub const KEYBOARD: u32 = 1 << 25;
+    pub const SECONDS: u32 = 1 << 26;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -49,6 +54,9 @@ pub mod topic {
 pub fn title(st: &State, w: &What) -> String {
     use smooth_core::i18n::tr;
     match w {
+        What::Overflow => tr("Hidden icons").into(),
+        What::Keyboard => tr("Keyboard layout").into(),
+        What::Calendar => tr("Calendar and notifications").into(),
         What::Home => tr("Home").into(),
         What::Start => tr("Start").into(),
         What::Code => tr("Login code").into(),
@@ -74,12 +82,17 @@ pub fn topics(w: &What) -> u32 {
     use topic::*;
     match w {
         What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS,
-        What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY,
+        What::Overflow => TRAY | ICONS,
+        What::Keyboard => KEYBOARD,
+        What::Calendar => CLOCK | AGENDA | LISTS | NOTES | ICONS | EDIT | VIEW | TIMER,
+        What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY | NOTES | TIMER | KEYBOARD | SECONDS,
         What::Island(I::Tray) => TRAY | ICONS,
-        What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
+        What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS | EDIT | STATS | LIMITS | TIMER | MEDIA,
         What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS,
         What::Widget(I::Memory | I::Cpu | I::Disk | I::Network) => STATS | ICONS,
         What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
+        What::Island(I::Media) | What::Widget(I::Media) => MEDIA | ICONS | VIEW,
+        What::Island(I::Timer) | What::Widget(I::Timer) => TIMER | EDIT | VIEW,
         What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
@@ -97,6 +110,8 @@ pub fn topics(w: &What) -> u32 {
         What::Carried(_) => APPS | ICONS,
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
+        What::Settings(Page::Widgets) => VIEW | EDIT | ICONS | STATS | LIMITS,
+        What::Settings(Page::SystemTray) => VIEW | EDIT | ICONS | TRAY | CLOCK | SECONDS,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
     }
 }
@@ -147,6 +162,11 @@ pub fn key(st: &State, w: &What) -> Key {
         // The results are chrome, not a list, and the panel changes size: a page change.
         What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), String::new()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
+        What::Widget(I::Apps) => ("more".into(), st.draft(Field::FindApp).to_owned()),
+        What::Settings(_) if settings::find::active(st) => ("settings".into(), "find".into()),
+        What::Settings(Page::Apps) => ("settings".into(), format!("apps{:?}", st.editing_button)),
+        What::Settings(Page::Widgets) => ("settings".into(), format!("widgets{:?}", st.editor.widget)),
+        What::Settings(Page::Look) => ("settings".into(), format!("look{:?}", st.editor.tab)),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
         w => (format!("{w:?}"), String::new()),
     };
@@ -157,6 +177,9 @@ pub fn key(st: &State, w: &What) -> Key {
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Island(i) => bar::size(st, sh, ctx, *i),
+        What::Overflow => tray::size(st, ctx),
+        What::Keyboard => system_tray::keyboard_size(st, ctx),
+        What::Calendar => calendar::size(st, ctx),
         What::Home => home::size(st, ctx),
         What::Start => start::size(st, ctx),
         What::Code => bar::CODE_SIZE,
@@ -184,9 +207,13 @@ fn swatch(t: &str) -> Option<smooth_core::color::Color> {
 }
 
 /// Corner radius of the glass.
-pub fn radius(w: &What, h: f32) -> f32 {
+pub fn radius(st: &State, monitor: isize, w: &What, h: f32) -> f32 {
+    if let Some(r) = st.finish(w.scope(), monitor).radius {
+        return (r as f32).min(h / 2.0);
+    }
     match w {
         What::Island(_) => (h / 2.0).min(24.0),
+        What::Overflow => 16.0,
         What::Menu(_) => 18.0,
         What::Carried(_) => 15.0,
         What::Tip(_) => 11.0,
@@ -196,8 +223,12 @@ pub fn radius(w: &What, h: f32) -> f32 {
 }
 
 pub fn draw(ui: &mut Ui, w: &What) {
+    ui.c = ui.st.palette(w, ui.ctx.monitor);
     match w {
         What::Island(i) => bar::draw(ui, *i),
+        What::Overflow => tray::draw(ui),
+        What::Keyboard => system_tray::keyboard(ui),
+        What::Calendar => calendar::draw(ui),
         What::Home => home::draw(ui),
         What::Start => start::draw(ui),
         What::Code => bar::code(ui),
@@ -223,7 +254,11 @@ pub fn draw(ui: &mut Ui, w: &What) {
 
 /// The scrolled part, if `draw` declared one. The area is as wide as the window onto it.
 pub fn body(ui: &mut Ui, w: &What) {
+    ui.c = ui.st.palette(w, ui.ctx.monitor);
     match w {
+        What::Overflow => tray::body(ui),
+        What::Keyboard => system_tray::layouts(ui),
+        What::Calendar => calendar::body(ui),
         What::Home => home::body(ui),
         What::Start => start::body(ui),
         What::Clips => clips::body(ui),
@@ -240,7 +275,7 @@ mod tests {
     use super::*;
     #[test]
     fn only_the_list_changes_under_the_same_chrome() {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None };
         let mut st = State::new(Default::default(), look);
         let home = key(&st, &What::Home);
         st.tab = Tab::Todo;

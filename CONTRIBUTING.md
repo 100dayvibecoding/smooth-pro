@@ -1,10 +1,13 @@
-# Changing Smooth
+# Contributing to Smooth Pro
 
-Start with [docs/DESIGN.md](docs/DESIGN.md); it is short and says which rules must hold.
+Start with [docs/DESIGN.md](docs/DESIGN.md) for Smooth Pro. The project is modified from [fursonek/smooth](https://github.com/fursonek/smooth), with maintainer attribution to [@100dayvibecoding](https://www.tiktok.com/@100dayvibecoding).
+
+The design document is short and says which rules must hold.
 
 ## Building
 
-[Rust](https://rustup.rs) and the Visual Studio C++ build tools are all that is needed.
+Use [Rust](https://rustup.rs) and the Visual Studio C++ build tools for development.
+For a Windows Installer package, also install the .NET 10 SDK and run `.\build-msi.ps1` from PowerShell. The MSI goes to `out\`.
 
 ```
 cargo build -p smooth-shell --profile fast     builds in seconds, runs like the release
@@ -22,12 +25,12 @@ cargo test --workspace
 ```
 
 - Logic belongs in `core`, with a test. A bug that can be tested gets a test that failed before the fix.
-- A change to a view comes with a picture: `smooth --render home out.png`, dark and light, and once with `pl`, since Polish texts are longer.
+- Check a changed view with `smooth --render home out.png` in dark and `light` themes. Check `pl` and `vi` for text that may wrap.
 - Nothing may run while nothing happens. After a change to timers or animations, look at the processor time of an idle copy.
 - Anything near the taskbar must survive `taskkill /F` at any moment.
 - `unsafe` stays in `platform`, `compose` and the few window files of `shell`, close to the call that needs it.
-- Texts of the interface go through `tr("…")`. English is the key; Polish is in `crates/core/src/pl.txt`, one line each. Another language is
-  one more such file.
+- Interface text goes through `tr("…")`. Use the English string as the key and add one line per key to both
+  `crates/core/src/pl.txt` and `crates/core/src/vi.txt`.
 - New dependencies need a reason. There are few on purpose.
 
 ## Making a release
@@ -37,8 +40,8 @@ cargo test --workspace
 2. Set the same version in `Cargo.toml`, and run `cargo check` so that `Cargo.lock` follows.
 3. Commit, then `git tag vx.y.z` and `git push origin main vx.y.z`.
 
-[The workflow](.github/workflows/release.yml) compares the three, tests, builds and publishes. Every copy of Smooth offers the new version within six hours,
-so try the build before the tag. To take a release back, delete it on GitHub and publish a higher number: nobody goes back to a lower one.
+[The workflow](.github/workflows/release.yml) compares the three, tests the MSI build and publishes the package.
+Try installing and upgrading with Windows Installer before tagging a release. Windows Installer blocks downgrades.
 
 ## Reporting a problem
 

@@ -2,7 +2,7 @@
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, AppsOn, Config, Island};
+use smooth_core::config::{Agents, AppsOn, Config, HomeMode, Island, Popups};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
@@ -35,6 +35,9 @@ pub enum What {
     Update,
     Switcher,
     Quick(Quick),
+    Overflow,
+    Keyboard,
+    Calendar,
     Widget(Island),
     Weather,
     /// The windows of one app.
@@ -60,11 +63,19 @@ pub enum Quick {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Menu {
     App(String),
+    Group(String),
+    Folder(String),
+    PutInFolder(String),
     StartApp(String),
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
     Bar,
+    Tile(Island),
+    Network,
+    Volume,
+    Battery,
+    Clock,
     Power,
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
@@ -76,6 +87,10 @@ pub enum Page {
     General,
     Look,
     Bar,
+    Apps,
+    Widgets,
+    Context,
+    SystemTray,
     Home,
     Search,
     Alerts,
@@ -86,7 +101,23 @@ pub enum Page {
     About,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 15] = [
+        Page::General,
+        Page::Look,
+        Page::Bar,
+        Page::Apps,
+        Page::Widgets,
+        Page::SystemTray,
+        Page::Context,
+        Page::Home,
+        Page::Search,
+        Page::Alerts,
+        Page::Keys,
+        Page::Ai,
+        Page::Feeds,
+        Page::Privacy,
+        Page::About,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -99,6 +130,11 @@ pub enum Tab {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
+    Hex(crate::editor::Swatch),
+    Number(crate::editor::Control),
+    PresetName,
+    FindSetting,
+    FindApp,
     Search,
     Todo,
     Agenda,
@@ -110,6 +146,11 @@ pub enum Field {
     /// A file or address with limits.
     Limits,
     Name,
+    HomeText,
+    Alias,
+    BadgeColor,
+    FolderName,
+    DisplayColor(isize),
     Font,
     Filter,
     /// The search in what was copied.
@@ -122,8 +163,13 @@ pub enum Slide {
     Brightness(isize),
     App(String),
     Seek,
-    Tint,
+    Adjust(crate::editor::Control),
+    HoverDelay,
+    IndicatorWidth,
+    IndicatorHeight,
+    Thumbnail,
     IconSize,
+    Spacing,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +187,7 @@ pub type Change = Rc<dyn Fn(&mut Config)>;
 /// What happens when something is clicked.
 #[derive(Clone)]
 pub enum Act {
+    Design(crate::editor::Command),
     None,
     Open(What),
     Toggle(What),
@@ -156,6 +203,8 @@ pub enum Act {
     Uninstall(String),
     HideApp(String),
     ChooseIcon(String),
+    EditButton(String),
+    LinkProfile(String),
     ResetIcon(String),
     CloseApp(String),
     EndTask(String),
@@ -203,6 +252,10 @@ pub enum Act {
     MuteApp(String, bool),
     Mode(os::power::Mode),
     Plan(u128),
+    Keyboard(os::keyboard::Profile),
+    TouchKeyboard,
+    Desktop,
+    WindowsNotifications,
     Tray(usize),
     TrayMenu(usize),
     Wallpaper(String),
@@ -211,6 +264,9 @@ pub enum Act {
     Reveal(String),
     Copy(String),
     Town(Town),
+    /// Pick up a row in the taskbar settings or choose its destination.
+    Arrange(Island),
+    BalanceApps,
     Set(Change),
     Autostart(bool),
     ClaudeSetup,
@@ -333,6 +389,12 @@ pub enum Pill {
 }
 
 pub struct State {
+    pub editor: crate::editor::Editor,
+    pub displays: Vec<crate::context::DisplayInfo>,
+    pub maximized: HashSet<isize>,
+    pub pending_max: HashSet<isize>,
+    pub scheduled: Option<bool>,
+    pub missed_keys: Vec<u8>,
     pub cfg: Config,
     pub look: os::util::SystemLook,
     pub pal: Palette,
@@ -346,6 +408,8 @@ pub struct State {
     pub wins: Vec<os::wins::Win>,
     /// Window → app id.
     pub owner: HashMap<isize, String>,
+    pub groups: smooth_core::groups::Groups,
+    pub editing_button: Option<String>,
     pub names: HashMap<String, String>,
     pub active: isize,
     pub attention: HashSet<isize>,
@@ -369,9 +433,14 @@ pub struct State {
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
     pub in_use: os::privacy::InUse,
+    pub keyboards: os::keyboard::Keyboards,
 
     pub stats: os::stats::Stats,
     pub cpu: VecDeque<f32>,
+    pub ram: VecDeque<f32>,
+    pub cpu_hot: bool,
+    pub ram_hot: bool,
+    pub adapters: Vec<(u32, String)>,
     pub traffic: VecDeque<(f32, f32)>,
     pub top: Vec<os::stats::Process>,
 
@@ -384,6 +453,7 @@ pub struct State {
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
     pub tray: Vec<os::tray::Icon>,
+    pub tray_alerts: HashMap<String, Instant>,
 
     pub weather: Option<Weather>,
     pub towns: Vec<Town>,
@@ -405,8 +475,11 @@ pub struct State {
     pub tab: Tab,
     pub day: Date,
     pub month: bool,
+    pub calendar_month: bool,
     pub drafts: BTreeMap<Field, TextBox>,
     pub field: Option<Field>,
+    /// The source and current destination of a move in Settings. Only a drop changes the file.
+    pub arranging: Option<(Island, Island)>,
     pub results: Vec<Hit>,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
@@ -428,6 +501,12 @@ impl State {
         let accent = smooth_core::color::rgb(0x7aa2f7);
         let now = os::util::local_now();
         State {
+            editor: Default::default(),
+            displays: vec![],
+            maximized: HashSet::new(),
+            pending_max: HashSet::new(),
+            scheduled: None,
+            missed_keys: vec![],
             pal: Palette::new(true, accent, cfg.look.tint),
             cfg,
             look,
@@ -437,6 +516,8 @@ impl State {
             apps: vec![],
             wins: vec![],
             owner: Default::default(),
+            groups: Default::default(),
+            editing_button: None,
             names: Default::default(),
             active: 0,
             attention: Default::default(),
@@ -459,8 +540,13 @@ impl State {
             mode: None,
             plans: vec![],
             in_use: Default::default(),
+            keyboards: Default::default(),
             stats: Default::default(),
             cpu: Default::default(),
+            ram: Default::default(),
+            cpu_hot: false,
+            ram_hot: false,
+            adapters: vec![],
             traffic: Default::default(),
             top: vec![],
             notes: vec![],
@@ -470,6 +556,7 @@ impl State {
             shot: None,
             volume_until: None,
             tray: vec![],
+            tray_alerts: HashMap::new(),
             weather: None,
             towns: vec![],
             events: vec![],
@@ -488,8 +575,10 @@ impl State {
             tab: Tab::Stash,
             day: Date::of(now),
             month: false,
+            calendar_month: true,
             drafts: Default::default(),
             field: None,
+            arranging: None,
             results: vec![],
             clips: vec![],
             sort: Sort::All,
@@ -502,6 +591,19 @@ impl State {
             claude_ready: false,
             autostart: false,
         }
+    }
+    pub fn tray_icons(&self, width: f32) -> smooth_core::tray::Icons {
+        // The arrow always has its own slot. A narrower screen must still reach every pin.
+        let cell = self.cfg.tray.cell();
+        let limit = self.cfg.tray.max_pins;
+        let capacity = ((width * 0.18 / cell) as usize).saturating_sub(1).min(((width - 620.0) / cell) as usize);
+        let capacity = if limit > 0 { capacity.min(limit as usize) } else { capacity };
+        let live = self.tray.iter().enumerate().filter(|(_, i)| i.available()).map(|(n, i)| (n, i.pin_key.as_str()));
+        let now = Instant::now();
+        smooth_core::tray::Icons::with_attention(&self.cfg, live, capacity, |k| self.tray_alerts.get(k).is_some_and(|&t| t > now))
+    }
+    pub fn quiet(&self) -> bool {
+        self.cfg.alerts.do_not_disturb || self.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none())
     }
     pub fn today(&self) -> Date {
         Date::of(self.now)
@@ -528,6 +630,19 @@ impl State {
     }
     /// The picture for an app or file, or nothing yet; a missing one is asked for.
     pub fn icon(&self, key: &str) -> Option<Rc<Bitmap>> {
+        let key = self.groups.buttons.get(key).map_or(key, |button| {
+            if self.cfg.context.presentation {
+                if let Some(browser) = button.browser {
+                    // Keep profile avatars out of the taskbar and the window switcher.
+                    return match browser {
+                        smooth_core::groups::Browser::Chrome => "Chrome",
+                        smooth_core::groups::Browser::Edge => "MSEdge",
+                        smooth_core::groups::Browser::Brave => "Brave",
+                    };
+                }
+            }
+            self.cfg.bar.icons.get(&button.key).unwrap_or(&button.icon)
+        });
         let icons = self.icons.borrow();
         match icons.get(key) {
             Some(i) => i.clone(),
@@ -540,11 +655,60 @@ impl State {
     /// The app behind a notification. Some programs send theirs under a name of their own.
     pub fn sender(&self, n: &os::notify::Note) -> String {
         let (id, name) = (&n.aumid, &n.app);
+        if !id.is_empty() {
+            let mut matches = self.wins.iter().filter(|w| w.aumid.eq_ignore_ascii_case(id)).filter_map(|w| self.owner.get(&w.hwnd));
+            if let Some(first) = matches.next() {
+                if matches.all(|other| other == first) {
+                    return first.clone();
+                }
+            }
+        }
         let under = |a: &str| id.strip_prefix(a).is_some_and(|r| r.starts_with('.'));
         let app = self.apps.iter().find(|a| a.id == *id).or_else(|| self.apps.iter().filter(|a| under(&a.id)).max_by_key(|a| a.id.len()));
         app.or_else(|| self.apps.iter().find(|a| !name.is_empty() && a.name == *name)).map_or(id, |a| &a.id).clone()
     }
+    pub fn button_key<'a>(&'a self, id: &'a str) -> &'a str {
+        self.groups.buttons.get(id).map_or(id, |b| &b.key)
+    }
+    pub fn can_end(&self, id: &str, monitor: isize) -> bool {
+        let local = self.own_only(monitor);
+        let owns = |w: &os::wins::Win| (!local || w.monitor == monitor) && self.owner.get(&w.hwnd).is_some_and(|o| o == id);
+        !self.wins.iter().filter(|w| owns(w)).any(|w| self.wins.iter().any(|other| other.pid == w.pid && !owns(other)))
+            && !self.groups.buttons.get(id).is_some_and(|b| b.browser.is_some() || b.profile)
+    }
+    pub fn target(&self, id: &str) -> Option<String> {
+        if let Some(b) = self.groups.buttons.get(id) {
+            return b.launch.clone();
+        }
+        if ["window:", "hosted:", "unknown:", "browser:", "profile:", "folder:"].iter().any(|p| id.starts_with(p)) {
+            return None;
+        }
+        Some(id.to_string())
+    }
     pub fn app_name(&self, id: &str) -> String {
+        if let Some(name) = id.strip_prefix("folder:") {
+            return if self.cfg.context.presentation { smooth_core::i18n::tr("Icon folder").into() } else { name.into() };
+        }
+        let key = self.button_key(id);
+        if self.cfg.context.presentation {
+            if let Some(browser) = self.groups.buttons.get(id).and_then(|b| b.browser) {
+                return browser.name().into();
+            }
+        } else if let Some(name) = self.cfg.bar.grouping.aliases.get(key) {
+            return name.clone();
+        }
+        let mut id = id;
+        if let Some(button) = self.groups.buttons.get(id) {
+            if let Some(browser) = button.browser {
+                if !button.badge.is_empty() {
+                    return format!("{} · {} {}", browser.name(), smooth_core::i18n::tr("Profile"), button.badge);
+                }
+                if button.key.starts_with("browser:") {
+                    return browser.name().into();
+                }
+            }
+            id = &button.icon;
+        }
         if let Some(a) = self.app(id) {
             return a.name.clone();
         }
@@ -559,31 +723,97 @@ impl State {
     /// Whether the bar of a screen leaves out what is on the others.
     fn own_only(&self, monitor: isize) -> bool {
         let b = &self.cfg.bar;
-        b.all_screens && (b.apps_on == AppsOn::Own || b.apps_on == AppsOn::MainAndOwn && monitor != self.main)
+        b.all_screens && self.display(monitor).and_then(|d| d.local_apps).unwrap_or(b.apps_on == AppsOn::Own || b.apps_on == AppsOn::MainAndOwn && monitor != self.main)
     }
-    /// The app buttons of one screen.
-    pub fn tasks_on(&self, monitor: isize) -> Vec<Task> {
+    /// The app buttons of one screen, before collapsing user-created folders.
+    pub fn members_on(&self, monitor: isize) -> Vec<Task> {
         if !self.own_only(monitor) {
             return self.tasks.clone();
         }
         smooth_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && w.monitor == monitor))
     }
-    /// The windows an app button of that screen stands for, front to back. If they are all elsewhere, those.
+    pub fn folder_on(&self, name: &str, monitor: isize) -> Vec<Task> {
+        let folders = &self.cfg.bar.grouping.folders;
+        self.members_on(monitor).into_iter().filter(|t| folders.get(self.button_key(&t.id)).is_some_and(|v| v == name)).collect()
+    }
+    /// A folder occupies the first member's position without changing the pin order.
+    pub fn tasks_on(&self, monitor: isize) -> Vec<Task> {
+        let tasks = self.members_on(monitor);
+        let folders = &self.cfg.bar.grouping.folders;
+        if folders.is_empty() {
+            return tasks;
+        }
+        let mut result: Vec<Task> = Vec::with_capacity(tasks.len());
+        for mut task in tasks {
+            if let Some(name) = folders.get(self.button_key(&task.id)) {
+                task.id = format!("folder:{name}");
+                if let Some(folder) = result.iter_mut().find(|b| b.id == task.id) {
+                    folder.windows.append(&mut task.windows);
+                    folder.pinned |= task.pinned;
+                    continue;
+                }
+            }
+            result.push(task);
+        }
+        result
+    }
+    /// The same membership as members_on, in front-to-back order. A local pin with no
+    /// windows must never close or minimize an instance on another monitor.
     pub fn windows_on(&self, id: &str, monitor: isize) -> Vec<&os::wins::Win> {
-        let all: Vec<_> = self.wins.iter().filter(|w| self.owner.get(&w.hwnd).is_some_and(|o| o == id)).collect();
-        let own: Vec<_> = all.iter().copied().filter(|w| w.monitor == monitor).collect();
-        if own.is_empty() || !self.own_only(monitor) {
-            all
-        } else {
-            own
+        let local = self.own_only(monitor);
+        self.wins.iter().filter(|w| (!local || w.monitor == monitor) && self.owner.get(&w.hwnd).is_some_and(|o| o == id)).collect()
+    }
+    pub fn disk(&self) -> Option<&os::stats::Disk> {
+        match self.cfg.bar.widgets.drive.chars().next() {
+            None => self.stats.disks.first(),
+            Some(letter) => self.stats.disks.iter().find(|d| d.letter == letter),
         }
     }
+
+    pub fn network_rate(&self) -> (f64, f64) {
+        let samples = (self.cfg.bar.widgets.average as usize).min(self.traffic.len());
+        if samples < 2 {
+            return (self.stats.down, self.stats.up);
+        }
+        let down = self.traffic.iter().rev().take(samples).map(|v| v.0 as f64).sum::<f64>();
+        let up = self.traffic.iter().rev().take(samples).map(|v| v.1 as f64).sum::<f64>();
+        (down / samples as f64, up / samples as f64)
+    }
+
+    pub fn widget_ready(&self, i: Island) -> bool {
+        let prefs = &self.cfg.bar.widgets;
+        match i {
+            Island::Media => !self.cfg.context.presentation && self.track.as_ref().is_some_and(|t| t.playing || prefs.keep_paused),
+            Island::Timer => self.timer.is_some() || prefs.keep_timer,
+            Island::Disk => !prefs.hide_absent || self.disk().is_some(),
+            Island::Ai => !prefs.hide_ai || crate::views::bar::on_bar(self).next().is_some(),
+            Island::Network if prefs.quiet_kb > 0 => self.traffic.len() < 3 || self.traffic.iter().rev().take(3).any(|(a, b)| a + b >= prefs.quiet_kb as f32 * 1024.0),
+            _ => true,
+        }
+    }
+    pub fn home_in_row(&self) -> bool {
+        match self.cfg.bar.home_tile.mode {
+            HomeMode::Greeting | HomeMode::Icon => true,
+            HomeMode::Activity => !matches!(self.pill(), Pill::Idle | Pill::Toast | Pill::Volume | Pill::Shot | Pill::Code),
+            HomeMode::Hidden => false,
+        }
+    }
+    pub fn home_popup(&self) -> bool {
+        !self.home_in_row() && self.cfg.bar.home_tile.transient != Popups::Off && matches!(self.pill(), Pill::Toast | Pill::Volume | Pill::Shot | Pill::Code)
+    }
     pub fn pill(&self) -> Pill {
+        let tile = &self.cfg.bar.home_tile;
         let now = Instant::now();
         let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
         if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
+        } else if self.cfg.context.presentation {
+            if tile.timer && !self.cfg.bar.shows(Island::Timer) && self.timer.is_some() {
+                Pill::Timer
+            } else {
+                Pill::Idle
+            }
         } else if shot.is_some() && shot > toast {
             // Of these two whichever came last.
             Pill::Shot
@@ -591,15 +821,15 @@ impl State {
             Pill::Toast
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
-        } else if self.timer.is_some() {
+        } else if tile.timer && !self.cfg.bar.shows(Island::Timer) && self.timer.is_some() {
             Pill::Timer
-        } else if self.track.as_ref().is_some_and(|t| t.playing) {
+        } else if tile.player && !self.cfg.bar.shows(Island::Media) && self.track.as_ref().is_some_and(|t| t.playing) {
             Pill::Media
-        } else if let Some(i) = self.next_event() {
+        } else if let Some(i) = self.next_event().filter(|_| tile.events) {
             Pill::Next(i)
-        } else if !self.busy_agents().is_empty() {
+        } else if tile.agents && !self.busy_agents().is_empty() {
             Pill::Agents
-        } else if self.track.is_some() {
+        } else if tile.player && !self.cfg.bar.shows(Island::Media) && tile.paused && self.track.is_some() {
             Pill::Media
         } else {
             Pill::Idle
@@ -650,7 +880,7 @@ mod tests {
     use super::*;
     #[test]
     fn a_second_screen_shows_what_is_on_it() {
-        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None });
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None });
         st.main = 1;
         for (hwnd, id, monitor) in [(10, "a", 1), (11, "a", 2), (12, "b", 1)] {
             st.wins.push(os::wins::Win { hwnd, title: "x".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: false, monitor });
@@ -664,16 +894,25 @@ mod tests {
         st.cfg.bar.apps_on = AppsOn::MainAndOwn;
         assert_eq!((shown(&st, 1), shown(&st, 2)), ("pin0 a2 b1".into(), "a1".into()));
         assert_eq!((windows(&st, "a", 1), windows(&st, "a", 2)), (vec![10, 11], vec![11]));
-        assert_eq!(windows(&st, "b", 2), [12], "better the one elsewhere than a second one");
+        assert!(windows(&st, "b", 2).is_empty(), "a screen-local action cannot affect a different monitor");
         st.cfg.bar.apps_on = AppsOn::Own;
         assert_eq!((shown(&st, 1), shown(&st, 2)), ("pin0 a1 b1".into(), "a1".into()));
+        st.cfg.bar.grouping.folders.insert("a".into(), "Desk".into());
+        st.cfg.bar.grouping.folders.insert("b".into(), "Desk".into());
+        assert_eq!(shown(&st, 1), "pin0 folder:Desk2");
+        assert_eq!(shown(&st, 2), "folder:Desk1");
+        assert_eq!(st.folder_on("Desk", 1).len(), 2);
+        assert_eq!(st.folder_on("Desk", 2)[0].windows, [11]);
+        assert!(st.target("folder:Desk").is_none());
+        assert_eq!(windows(&st, "a", 1), [10]);
+        st.cfg.bar.grouping.folders.clear();
         // With a single bar nothing may go missing.
         st.cfg.bar.all_screens = false;
         assert_eq!(shown(&st, 1), "pin0 a2 b1");
     }
     #[test]
     fn a_holiday_lasts_all_day() {
-        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None });
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None });
         let d = Date::new(2026, 12, 24);
         st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true }];
         for day in [d, d.add(1)] {

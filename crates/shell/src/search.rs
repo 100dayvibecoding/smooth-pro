@@ -106,8 +106,13 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         v.push(hit(&s, q, IconRef::Glyph(g::CALC), tr("Result"), Act::Copy(s.replace(' ', "")), 1000));
     }
     let words: Vec<&str> = q.split_whitespace().collect();
-    if words.len() > 1 && ["timer", "minutnik"].contains(&words[0].to_lowercase().as_str()) {
-        if let Some(s) = quickadd::duration(&words[1..].join(" ")) {
+    let timer = match words.as_slice() {
+        [word, rest @ ..] if matches!(word.to_lowercase().as_str(), "timer" | "minutnik") => Some(rest),
+        [hen, gio, rest @ ..] if hen.chars().map(search::fold).eq("hen".chars()) && gio.chars().map(search::fold).eq("gio".chars()) => Some(rest),
+        _ => None,
+    };
+    if let Some(rest) = timer {
+        if let Some(s) = quickadd::duration(&rest.join(" ")) {
             v.push(hit(&format!("{} {}", tr("Timer"), smooth_core::date::exact(s)), "", IconRef::Glyph(g::TIMER), tr("Command"), Act::Timer(s), 990));
         }
     }
@@ -121,8 +126,10 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(app_hit(st, &a.id, s + known));
         }
     }
-    let commands: [(&'static str, char, Act); 13] = [
+    let commands = [
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
+        ("Taskbar layout", g::APPS, Act::Open(What::Settings(Page::Bar))),
+        ("System tray", g::BELL, Act::Open(What::Settings(Page::SystemTray))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
         ("Sleep", g::MOON, Act::Session(Session::Sleep)),
         ("Restart", g::RESTART, Act::Session(Session::Restart)),
@@ -140,7 +147,15 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         if name == "Weather" && st.weather.is_none() {
             continue;
         }
-        if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)) {
+        // The Windows settings page has the exact name "Taskbar". Match it here as well
+        // so the layout of the bar people are actually using comes first.
+        let aliases: &[&str] = match &act {
+            Act::Open(What::Settings(Page::Bar)) => &[tr("Taskbar"), tr("Taskbar alignment"), tr("Center entire taskbar"), "center taskbar", "căn giữa Taskbar", "canh giữa Taskbar", "bố cục Taskbar"],
+            Act::Open(What::Settings(Page::General)) => &[tr("Language"), "Tiếng Việt", "English", "Polski"],
+            _ => &[],
+        };
+        let score = [tr(name), name].into_iter().chain(aliases.iter().copied()).filter_map(|label| search::score(q, label)).max();
+        if let Some(s) = score {
             v.push(hit(tr(name), smooth_core::APP, IconRef::Glyph(glyph), tr("Command"), act, s - 30));
         }
     }
@@ -182,7 +197,7 @@ pub fn refresh(st: &State, query: &str, previous: &[Hit]) -> Vec<Hit> {
 mod tests {
     use super::*;
     fn state() -> State {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None };
         let mut st = State::new(Default::default(), look);
         st.apps = ["Notepad", "Notion", "Steam", "Calculator"].iter().map(|n| smooth_platform::apps::App { id: n.to_lowercase(), name: n.to_string(), ..Default::default() }).collect();
         st
@@ -244,6 +259,17 @@ mod tests {
         assert!(all.len() > 300);
         let missing: Vec<_> = all.iter().filter(|t| !smooth_core::i18n::known(t)).collect();
         assert!(missing.is_empty(), "{missing:?}");
+    }
+    #[test]
+    fn taskbar_settings_and_vietnamese_timer_are_searchable() {
+        let st = state();
+        for q in ["taskbar", "căn giữa", "canh giua taskbar", "bo cuc taskbar", "center taskbar"] {
+            assert!(matches!(results(&st, q)[0].act, Act::Open(What::Settings(Page::Bar))), "{q}");
+        }
+        assert!(matches!(results(&st, "tieng viet")[0].act, Act::Open(What::Settings(Page::General))));
+        for q in ["hẹn giờ 10 phút", "hen gio 10 phut", "timer 10", "minutnik 10"] {
+            assert!(results(&st, q).iter().any(|h| matches!(h.act, Act::Timer(600))), "{q}");
+        }
     }
     #[test]
     fn the_web_is_always_an_option() {

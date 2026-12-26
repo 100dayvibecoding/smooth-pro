@@ -16,27 +16,35 @@ const TRANSPORT: f32 = 44.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
 
+fn preview_grid(st: &State, ctx: Ctx, n: usize) -> (usize, f32, f32) {
+    let width = (st.cfg.bar.buttons.thumbnail_size as f32 + 6.0).min((ctx.w - 44.0).max(64.0));
+    let cols = (n.min(4)).min(((ctx.w - 44.0) / width).floor() as usize).max(1);
+    (cols, width, (width - 6.0) * PREVIEW.1 / PREVIEW.0 + 6.0)
+}
 pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     let max = ctx.h - 90.0;
     match w {
         What::Weather => (400.0, 376.0),
         What::Windows(id) => {
             let n = st.windows_on(id, ctx.monitor).len().max(1);
-            let cols = n.min(4) as f32;
+            let (cols, width, height) = preview_grid(st, ctx, n);
             let keys = if preview_player(st, id).is_some() { TRANSPORT } else { 0.0 };
-            (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
+            (cols as f32 * width + 20.0, (n.div_ceil(cols) as f32 * height + 20.0 + keys).min(max))
         }
         What::Widget(i) => match i {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
+            Island::Media => (420.0, 152.0),
+            Island::Timer => (410.0, 94.0),
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Apps => {
-                let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
-                (n.min(5) as f32 * 84.0 + 24.0, (n.div_ceil(5) as f32 * 86.0 + 24.0).min(max))
+                let n = more(st, ctx).len().max(1);
+                let cols = ((ctx.w - 44.0) / 84.0).floor().clamp(1.0, 5.0) as usize;
+                (cols as f32 * 84.0 + 24.0, (n.div_ceil(cols) as f32 * 86.0 + 70.0).min(max))
             }
             _ => (300.0, 200.0),
         },
@@ -132,6 +140,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
         }
         Island::Ai => limits(ui, a),
         Island::Github => github(ui, a),
+        Island::Timer => super::home::timer(ui, a),
+        Island::Media if st.track.is_some() && !st.cfg.context.presentation => super::home::media(ui, a),
+        Island::Media => ui.center(tr("Nothing playing"), a, 13.0, 400, c.dim),
         Island::ScreenTime => screen(ui, a),
         Island::Wallpaper => {
             title(ui, &mut a, tr("Wallpaper"), "");
@@ -142,19 +153,16 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.out.body = Some((a, st.wallpapers.len().div_ceil(3) as f32 * 88.0));
         }
         Island::Apps => {
-            let tasks = st.tasks_on(ui.ctx.monitor);
-            let rest = &tasks[ui.ctx.apps.min(tasks.len())..];
-            for (n, t) in rest.iter().enumerate() {
-                let r = rect(12.0 + (n % 5) as f32 * 84.0, 12.0 + (n / 5) as f32 * 86.0, 84.0, 86.0).inset(2.0, 2.0);
-                let name = st.app_name(&t.id);
-                let s = ui.spot(r, &name, 14.0, Act::App(t.id.clone()));
-                s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
-                ui.picture(&IconRef::App(t.id.clone()), rect(r.cx() - 18.0, r.y + 12.0, 36.0, 36.0));
-                ui.center(&name, rect(r.x + 4.0, r.bottom() - 26.0, r.w - 8.0, 18.0), 11.5, 400, c.text);
-                if !t.windows.is_empty() {
-                    let col = if st.alert(t) { c.warn } else { c.accent };
-                    ui.p.fill(rect(r.cx() - 3.0, r.y + 51.0, 6.0, 3.0), 1.5, col);
-                }
+            let mut inner = ui.p.area().inset(12.0, 12.0);
+            let input = inner.cut_top(36.0);
+            ui.field(input, Field::FindApp, tr("Find apps and widgets"), Some(g::SEARCH), 13.0);
+            inner.cut_top(10.0);
+            let items = more(st, ui.ctx);
+            let cols = (inner.w / 84.0).floor().max(1.0) as usize;
+            if items.is_empty() {
+                ui.center(tr("No results"), inner, 13.0, 400, c.dim);
+            } else {
+                ui.out.body = Some((inner, items.len().div_ceil(cols) as f32 * 86.0));
             }
         }
         _ => {}
@@ -178,7 +186,7 @@ fn big(ui: &mut Ui, a: &mut Rect, v: f32, what: &str) {
 fn share(v: f32) -> String {
     let p = v * 100.0;
     let s = if p < 9.95 { format!("{p:.1}%") } else { format!("{p:.0}%") };
-    if smooth_core::i18n::polish() {
+    if smooth_core::i18n::decimal_comma() {
         s.replace('.', ",")
     } else {
         s
@@ -461,7 +469,7 @@ fn screen(ui: &mut Ui, mut a: Rect) {
 
 /// A preview represents the whole app. Never guess between two sessions or use the current player as a fallback.
 fn preview_player<'a>(st: &'a State, id: &str) -> Option<&'a Player> {
-    if !st.cfg.home.media || st.players.is_empty() {
+    if st.cfg.context.presentation || !st.cfg.home.media || st.players.is_empty() {
         return None;
     }
     let windows = st.wins.iter().filter_map(|w| Some((st.owner.get(&w.hwnd)?.as_str(), w.aumid.as_str(), w.exe.as_str())));
@@ -482,26 +490,41 @@ fn app_windows(ui: &mut Ui, id: &str) {
         let toggle = if p.playing { Button::Pause } else { Button::Play };
         super::home::transport_keys(ui, keys, p.playing, p.can_prev.then(|| cmd(Button::Previous)), p.can_play_pause.then(|| cmd(toggle)), p.can_next.then(|| cmd(Button::Next)));
     }
-    let rows = list.len().div_ceil(4).max(1);
-    let step = ((area.h - 20.0) / rows as f32).min(176.0);
+    let (cols, width, height) = preview_grid(st, ui.ctx, list.len());
+    let rows = list.len().div_ceil(cols).max(1);
+    let step = ((area.h - 20.0) / rows as f32).min(height);
     for (n, w) in list.iter().enumerate() {
-        let r = rect(13.0 + (n % 4) as f32 * 236.0, 13.0 + (n / 4) as f32 * step, PREVIEW.0, step - 6.0);
+        let r = rect(13.0 + (n % cols) as f32 * width, 13.0 + (n / cols) as f32 * step, width - 6.0, (step - 6.0).max(1.0));
         let on = w.hwnd == st.active;
         if on {
             ui.p.fill(r, 15.0, c.accent.alpha(0.18));
         }
-        ui.spot(r, &w.title, 15.0, Act::Window(w.hwnd)).role = Role::Radio(on);
+        let title = if st.cfg.context.presentation { format!("{} {}", st.app_name(id), n + 1) } else { w.title.clone() };
+        ui.spot(r, &title, 15.0, Act::Window(w.hwnd)).role = Role::Radio(on);
         preview(ui, w, r, true, player);
     }
 }
 /// The name of a window and what it looks like now. `closes`: with a button for that.
 fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>) {
     let mut h = rect(r.x + 10.0, r.y + 4.0, r.w - 14.0, 28.0);
+    if ui.st.cfg.context.presentation {
+        let id = ui.st.owner.get(&w.hwnd).cloned().unwrap_or_default();
+        ui.center(&ui.st.app_name(&id), h, 12.0, 500, ui.c.text);
+        ui.picture(&IconRef::App(id), r.center(38.0, 38.0));
+        return;
+    }
     let x = h.cut_right(26.0);
     if closes {
         ui.icon_button(x.center(24.0, 24.0), g::CLOSE, &format!("{} {}", tr("Close"), w.title), Act::CloseWindow(w.hwnd));
     }
-    ui.text(&w.title, h, 12.0, 400, ui.c.text);
+    let profile = ui.st.groups.profiles.get(&w.hwnd);
+    let name = profile.and_then(|key| ui.st.cfg.bar.grouping.aliases.get(key)).cloned().or_else(|| {
+        let id = profile?.strip_prefix("profile:")?;
+        let badge = id.split_once(".userdata.profile").map_or("D", |(_, n)| n);
+        Some(format!("{} {}", tr("Profile"), badge))
+    });
+    let label = name.map_or_else(|| w.title.clone(), |s| format!("{s} · {}", w.title));
+    ui.text(&label, h, 12.0, 400, ui.c.text);
     let shot = rect(r.x + 8.0, r.y + 34.0, r.w - 16.0, r.h - 42.0);
     if shot.h <= 0.0 {
         return;
@@ -523,7 +546,57 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
     }
 }
 
+pub(crate) fn more(st: &State, ctx: Ctx) -> Vec<(String, Act)> {
+    let q = st.draft(Field::FindApp).trim();
+    let mut entries = vec![];
+    for t in st.tasks_on(ctx.monitor).into_iter().skip(ctx.apps) {
+        entries.push((st.app_name(&t.id), Act::App(t.id)));
+    }
+    let order = &st.cfg.bar.order;
+    for &i in order.iter().chain(Island::ALL.iter().filter(|i| !order.contains(i))) {
+        if ctx.extra & (1 << i as u32) != 0 {
+            entries.push((super::settings::island_name(i).to_owned(), Act::Open(What::Widget(i))));
+        }
+    }
+    if !q.is_empty() {
+        entries.retain(|(name, _)| smooth_core::search::score(q, name).is_some());
+    }
+    entries
+}
+
+fn overflow(ui: &mut Ui) {
+    let st = ui.st;
+    let cols = (ui.p.area().w / 84.0).floor().max(1.0) as usize;
+    for (n, (name, act)) in more(st, ui.ctx).into_iter().enumerate() {
+        let r = rect((n % cols) as f32 * 84.0, (n / cols) as f32 * 86.0, 84.0, 86.0).inset(2.0, 2.0);
+        let icon = rect(r.cx() - 18.0, r.y + 12.0, 36.0, 36.0);
+        let s = ui.spot(r, &name, 14.0, act.clone());
+        s.tip = Some(name.clone());
+        if let Act::App(id) = act {
+            if let Some(name) = id.strip_prefix("folder:") {
+                s.alt = Act::Open(What::Menu(Menu::Folder(name.into())));
+                ui.p.icon(g::FOLDER, icon, 26.0, ui.c.accent);
+            } else {
+                s.alt = Act::Open(What::Menu(Menu::App(id.clone())));
+                s.drag = Some(id.clone());
+                ui.picture(&IconRef::App(id.clone()), icon);
+            }
+            if let Some(t) = st.tasks.iter().find(|t| t.id == id && !t.windows.is_empty()) {
+                let col = if st.alert(t) { ui.c.warn } else { ui.c.accent };
+                ui.p.fill(rect(r.cx() - 3.0, r.y + 51.0, 6.0, 3.0), 1.5, col);
+            }
+        } else if let Act::Open(What::Widget(i)) = act {
+            s.alt = crate::editor::Command::Widget(i).into();
+            ui.p.icon(super::settings::tile(i).0, icon, 23.0, ui.c.accent);
+        }
+        ui.center(&name, rect(r.x + 4.0, r.bottom() - 26.0, r.w - 8.0, 18.0), 11.5, 400, ui.c.text);
+    }
+}
+
 pub fn body(ui: &mut Ui, w: &What) {
+    if *w == What::Widget(Island::Apps) {
+        return overflow(ui);
+    }
     let st = ui.st;
     let mut a = ui.p.area();
     if *w == What::Widget(Island::Ai) {
@@ -555,7 +628,8 @@ mod tests {
     use super::*;
 
     fn example() -> State {
-        let mut st = State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None });
+        let mut st =
+            State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None });
         st.owner.insert(1, "Player".into());
         st.wins.push(Win { hwnd: 1, title: "Other.exe".into(), aumid: "Player.Id".into(), exe: r"C:\Apps\Player.exe".into(), pid: 1, minimized: false, monitor: 1 });
         for (key, app) in [(1, "Other.exe"), (2, "player.EXE")] {
@@ -607,7 +681,7 @@ mod tests {
     #[test]
     fn preview_reserves_one_row_per_app_and_respects_screen_height() {
         let mut st = example();
-        let mut ctx = Ctx { w: 1366.0, h: 768.0, monitor: 1, apps: 1 };
+        let mut ctx = Ctx { wrapped: 0, extra: 0, w: 1366.0, h: 768.0, monitor: 1, apps: 1 };
         let what = What::Windows("Player".into());
         let height = size(&st, ctx, &what).1;
         st.cfg.home.media = false;

@@ -22,7 +22,7 @@ type Done = windows::core::Result<()>;
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Task Manager's switch for it.
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Smooth";
+const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Smooth Pro";
 
 fn exe() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
@@ -31,11 +31,33 @@ fn wrong(m: impl std::fmt::Display) -> Error {
     Error::new(E_FAIL, m.to_string())
 }
 
+/// The MSI owns this shortcut's cleanup. It leaves the standalone edition's Run entry alone.
+fn startup_link() -> windows::core::Result<PathBuf> {
+    use windows::Win32::UI::Shell::{FOLDERID_Startup, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    let dir = unsafe { SHGetKnownFolderPath(&FOLDERID_Startup, KF_FLAG_DEFAULT, None)? };
+    Ok(PathBuf::from(util::take(dir)).join("Smooth Pro.lnk"))
+}
+const STARTUP_APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
+
 pub fn autostart() -> bool {
+    if cfg!(feature = "msi") {
+        let disabled = util::reg_bytes(HKEY_CURRENT_USER, STARTUP_APPROVED, "Smooth Pro.lnk").is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
+        return !disabled && startup_link().is_ok_and(|p| p.is_file());
+    }
     let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
     !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some()
 }
 pub fn set_autostart(on: bool) -> Done {
+    if cfg!(feature = "msi") {
+        let link = startup_link()?;
+        if on {
+            apps::write_link(&link, &exe().to_string_lossy(), "", tr("A shell for Windows 11"))?;
+        } else if link.exists() {
+            std::fs::remove_file(&link).map_err(wrong)?;
+        }
+        util::reg_delete(HKEY_CURRENT_USER, STARTUP_APPROVED, "Smooth Pro.lnk");
+        return Ok(());
+    }
     util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
     if on {
         util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
@@ -49,15 +71,18 @@ fn folder(var: &str, rest: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(var).unwrap_or_default()).join(rest)
 }
 fn home() -> PathBuf {
-    folder("LOCALAPPDATA", r"Programs\Smooth")
+    folder("LOCALAPPDATA", r"Programs\Smooth Pro")
 }
 fn shortcut() -> PathBuf {
-    folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Smooth.lnk")
+    folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Smooth Pro.lnk")
 }
 
 /// Ask the running copy to leave, and wait until its file is free.
-fn stop(file: &Path) -> Done {
-    call(Call::Quit);
+pub fn stop(file: &Path) -> Done {
+    if let Some(pid) = call(Call::Quit) {
+        crate::guard::ended(pid, Duration::from_secs(10));
+    }
+    // The detached watchdog finishes restoring Explorer after the main window exits.
     for _ in 0..60 {
         if !file.exists() || std::fs::OpenOptions::new().write(true).open(file).is_ok() {
             return Ok(());
@@ -117,7 +142,7 @@ pub fn refresh() {
 /// Undo all of it. Settings and lists are deleted only when the user says so.
 pub fn uninstall() -> Done {
     let ask = |text: &str, kind| unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(APP), kind | MB_SETFOREGROUND) };
-    if ask(tr("Remove Smooth from this computer?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
+    if ask(tr("Remove Smooth Pro from this computer?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
         return Ok(());
     }
     let to = home().join("smooth.exe");
@@ -136,7 +161,7 @@ pub fn uninstall() -> Done {
     if ours && ask(tr("Delete your settings, notes and lists too?"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {
         let _ = std::fs::remove_dir_all(util::data_dir());
     }
-    ask(tr("Smooth has been removed."), MB_OK | MB_ICONINFORMATION);
+    ask(tr("Smooth Pro has been removed."), MB_OK | MB_ICONINFORMATION);
     if exe() == to {
         // A running program cannot delete itself, so a command does it a moment later:
         // this one file, and its folder if nothing else is in it.
@@ -154,7 +179,7 @@ pub fn failed(e: &Error) {
         return eprintln!("{e}");
     }
     unsafe {
-        MessageBoxW(None, &HSTRING::from(e.message()), w!("Smooth"), MB_OK | MB_ICONERROR);
+        MessageBoxW(None, &HSTRING::from(e.message()), w!("Smooth Pro"), MB_OK | MB_ICONERROR);
     }
 }
 

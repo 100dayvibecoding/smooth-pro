@@ -15,25 +15,37 @@ fn tray(st: &State) -> Vec<usize> {
     st.tray.iter().enumerate().filter(|(_, i)| i.available()).map(|(i, _)| i).collect()
 }
 
+fn show_grid(st: &State, ctx: Ctx) -> bool {
+    !st.cfg.tray.chevron || st.tray_icons(ctx.w).overflow.is_empty()
+}
+
 fn tray_label(st: &State, i: usize) -> String {
-    let tip = &st.tray[i].tip;
-    if tip.is_empty() {
-        tr("App in the background").to_string()
-    } else {
-        tip.replace(['\r', '\n'], " ")
+    let icon = &st.tray[i];
+    if !icon.tip.trim().is_empty() {
+        return icon.tip.split_whitespace().collect::<Vec<_>>().join(" ");
     }
+    if let Some((app, _)) = icon.pin_key.strip_prefix("app:").and_then(|key| key.rsplit_once(':')) {
+        return smooth_core::i18n::capital(app);
+    }
+    tr("App in the background").to_string()
 }
 
 pub(super) fn toggle_pin(key: String) -> Act {
-    Act::Set(Rc::new(move |cfg| cfg.bar.toggle_tray_pin(&key)))
+    Act::Set(Rc::new(move |cfg| {
+        cfg.tray.attention.retain(|k| *k != key);
+        cfg.bar.toggle_tray_pin(&key);
+    }))
 }
 
 pub(super) fn tray_icon(ui: &mut Ui, i: usize, q: Rect) {
     let tip = tray_label(ui.st, i);
+    let key = ui.st.tray[i].pin_key.clone();
     let s = ui.spot(q, &tip, 11.0, Act::Tray(i));
+    s.drag = Some(key);
     s.alt = Act::TrayMenu(i);
     s.tip = Some(tip);
-    ui.picture(&IconRef::File(format!("tray:{i}")), q.center(16.0, 16.0));
+    let size = (ui.st.cfg.tray.icon_size as f32).min(q.w - 2.0).min(q.h - 2.0);
+    ui.picture(&IconRef::File(format!("tray:{i}")), q.center(size, size));
 }
 fn brightness(st: &State, ctx: Ctx) -> Option<&smooth_platform::power::Screen> {
     st.screens.iter().find(|s| s.monitor == ctx.monitor)
@@ -41,22 +53,25 @@ fn brightness(st: &State, ctx: Ctx) -> Option<&smooth_platform::power::Screen> {
 
 #[test]
 fn brightness_never_controls_a_different_screen() {
-    let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None };
+    let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None };
     let mut st = State::new(Default::default(), look);
-    let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+    let ctx = Ctx { wrapped: 0, extra: 0, apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
     st.screens.push(smooth_platform::power::Screen { monitor: 2, level: 0.5 });
     assert!(brightness(&st, ctx).is_none());
     st.screens.push(smooth_platform::power::Screen { monitor: 1, level: 0.3 });
     assert_eq!(brightness(&st, ctx).unwrap().level, 0.3);
 }
 
+fn main_height(st: &State, ctx: Ctx) -> f32 {
+    let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
+    let rows = if show_grid(st, ctx) { tray(st).len().div_ceil(TRAY_COLS).min(2) } else { 0 };
+    let icons = if rows > 0 { 28.0 + rows as f32 * 42.0 + 8.0 } else { 0.0 };
+    PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 152.0 + icons + 36.0
+}
+
 pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
     let h = match q {
-        Quick::Main => {
-            let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
-            let n = tray(st).len().div_ceil(TRAY_COLS) as f32;
-            PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
-        }
+        Quick::Main => main_height(st, ctx),
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Tray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
@@ -68,7 +83,14 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
 pub fn draw(ui: &mut Ui, q: Quick) {
     let a = ui.p.area().inset(PAD, PAD);
     match q {
-        Quick::Main => main(ui, a),
+        Quick::Main => {
+            let height = main_height(ui.st, ui.ctx) - 2.0 * PAD;
+            if !ui.st.mixer && height > a.h + 0.5 {
+                ui.out.body = Some((a, height));
+            } else {
+                main(ui, a, false);
+            }
+        }
         Quick::Tray => {
             let mut a = a;
             head(ui, &mut a, tr("Show on the bar"), None);
@@ -143,7 +165,7 @@ pub fn mode_name(m: Mode) -> &'static str {
     }
 }
 
-fn main(ui: &mut Ui, mut a: Rect) {
+fn main(ui: &mut Ui, mut a: Rect, scrolled: bool) {
     let (st, c) = (ui.st, ui.c);
     let n = &st.net;
     let row = a.cut_top(62.0).columns(2, 8.0);
@@ -199,12 +221,14 @@ fn main(ui: &mut Ui, mut a: Rect) {
     a.cut_top(10.0);
 
     let label = tr("Volume mixer");
-    let toggle = ui.icon_button(button, if st.mixer { g::UP } else { g::DOWN }, label, Act::Mixer);
+    // A short screen needs the scrolling surface for the whole page. Use the full mixer there.
+    let mixer = if scrolled { Act::Open(What::Quick(Quick::Sound)) } else { Act::Mixer };
+    let toggle = ui.icon_button(button, if st.mixer { g::UP } else { g::DOWN }, label, mixer);
     toggle.role = Role::Toggle(st.mixer);
     toggle.tip = Some(label.into());
 
     // Use the tile area so the volume control and the tray stay under the pointer.
-    let mut tiles = a.cut_top(152.0);
+    let mut tiles = a.cut_top(152.0_f32.min((a.h - 36.0).max(0.0)));
     if st.mixer {
         ui.text(label, tiles.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
         tiles.cut_bottom(12.0);
@@ -213,13 +237,14 @@ fn main(ui: &mut Ui, mut a: Rect) {
         shortcuts(ui, tiles);
     }
     let icons = tray(st);
-    if !icons.is_empty() {
+    let grid = show_grid(st, ui.ctx) && a.h >= 36.0 + 28.0 + 8.0 + icons.len().div_ceil(TRAY_COLS).min(2) as f32 * 42.0 - 0.5;
+    if !icons.is_empty() && grid {
         let mut heading = a.cut_top(28.0).inset(4.0, 0.0);
         let label = tr("Pin icons");
         let width = ui.p.measure(label, 13.0, 600) + 40.0;
         ui.button(heading.cut_right(width), Some(g::PIN), label, Kind::Normal, Act::Open(What::Quick(Quick::Tray)));
         ui.text(tr("In the background"), heading, 12.5, 600, c.dim);
-        for row in icons.chunks(TRAY_COLS) {
+        for row in icons.chunks(TRAY_COLS).take(2) {
             for (i, r) in row.iter().zip(a.cut_top(42.0).columns(TRAY_COLS, 0.0)) {
                 tray_icon(ui, *i, r.center(38.0, 38.0));
             }
@@ -230,6 +255,14 @@ fn main(ui: &mut Ui, mut a: Rect) {
     ui.icon_button(foot.cut_right(36.0), g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power)));
     ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
     ui.icon_button(foot.cut_right(36.0), g::LOCK, tr("Lock"), Act::Session(Session::Lock));
+    if !icons.is_empty() {
+        if !grid {
+            ui.icon_button(foot.cut_right(36.0), g::PIN, tr("Pin icons"), Act::Open(What::Quick(Quick::Tray))).tip = Some(tr("Pin icons").into());
+        }
+        if !st.tray_icons(ui.ctx.w).overflow.is_empty() {
+            ui.icon_button(foot.cut_right(36.0), g::MORE, tr("Hidden icons"), Act::Open(What::Overflow)).tip = Some(tr("Hidden icons").into());
+        }
+    }
     if let Some(b) = &st.battery {
         ui.p.icon(battery_glyph(b), foot.cut_left(24.0), 18.0, c.text);
         foot.cut_left(6.0);
@@ -364,11 +397,30 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 let label = tray_label(st, i);
                 let on = st.cfg.bar.tray_pins.contains(&key);
                 ui.p.fill(r, 13.0, c.card);
-                ui.toggle(r, 12.0, 13.0, on, &label, toggle_pin(key));
+                let alerts = st.cfg.tray.attention.contains(&key);
+                let mut area = r.inset(12.0, 0.0);
+                let options = area.cut_right(155.0).center(155.0, 32.0);
+                let select = |pin, alert| {
+                    let key = key.clone();
+                    Act::Set(Rc::new(move |cfg| {
+                        if cfg.bar.tray_pins.contains(&key) != pin {
+                            cfg.bar.toggle_tray_pin(&key);
+                        }
+                        cfg.tray.attention.retain(|k| *k != key);
+                        if alert {
+                            cfg.tray.attention.push(key.clone());
+                        }
+                    }))
+                };
+                let from = ui.out.spots.len();
+                ui.segments(options, &[(tr("Pin").into(), on, select(true, false)), (tr("Menu").into(), !on && !alerts, select(false, false)), (tr("Alert").into(), alerts, select(false, true))]);
+                for s in &mut ui.out.spots[from..] {
+                    s.detail = label.clone();
+                }
                 let mut row = r.inset(12.0, 0.0);
                 ui.picture(&IconRef::File(format!("tray:{i}")), row.cut_left(22.0).center(16.0, 16.0));
                 row.cut_left(10.0);
-                row.cut_right(54.0);
+                row.cut_right(162.0);
                 ui.text(&label, row, 13.0, 500, c.text);
             }
         }
@@ -424,6 +476,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
             sessions(ui, a);
         }
         Quick::Main if st.mixer => sessions(ui, a),
+        Quick::Main => main(ui, a, true),
         _ => {}
     }
 }
@@ -470,9 +523,9 @@ mod tests {
 
     #[test]
     fn mixer_keeps_volume_and_tray_in_place() {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None };
         let mut st = State::new(Default::default(), look);
-        let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+        let ctx = Ctx { wrapped: 0, extra: 0, apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
         let closed = size(&st, ctx, Quick::Main);
         st.mixer = true;
         assert_eq!(size(&st, ctx, Quick::Main), closed);

@@ -63,9 +63,11 @@ pub enum Msg {
     /// The threads of T3 Code, if they could be read.
     Agents(Option<Vec<Agent>>),
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
-    Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
+    Wallpaper(u64, Pixels, Option<Color>, Vec<((isize, u8), Pixels)>),
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
+    ProfileLink(String, Option<String>),
+    PresetFile(Result<Option<Box<smooth_core::preset::Preset>>, ()>),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
 }
@@ -194,8 +196,8 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
 }
 
 /// Measures the computer when asked: `Some(true)` also lists what takes the most memory, `Some(false)` processor.
-pub fn stats(link: &Link) -> Sender<Option<bool>> {
-    let (tx, rx) = channel::<Option<bool>>();
+pub fn stats(link: &Link) -> Sender<(Option<bool>, String)> {
+    let (tx, rx) = channel::<(Option<bool>, String)>();
     let link = link.clone();
     thread("stats", move || {
         let mut s = os::stats::Sampler::default();
@@ -203,7 +205,9 @@ pub fn stats(link: &Link) -> Sender<Option<bool>> {
             while let Ok(t) = rx.try_recv() {
                 top = t;
             }
-            let now = s.sample();
+            let (top, adapter) = top;
+            let index = if adapter.is_empty() { 0 } else { os::stats::adapters().into_iter().find(|a| a.1 == adapter).map_or(u32::MAX, |a| a.0) };
+            let now = s.sample_on(index);
             link.send(Msg::Stats(now, top.map(|m| s.top(6, m))));
         }
     });
@@ -306,7 +310,11 @@ pub fn weather(link: &Link, t: &Town) {
     thread("weather", move || link.send(Msg::Weather(os::web::get(&url).ok().and_then(|j| feeds::weather(&j)))));
 }
 pub fn towns(link: &Link, name: &str) {
-    let lang = if smooth_core::i18n::polish() { "pl" } else { "en" };
+    let lang = match smooth_core::i18n::language() {
+        smooth_core::config::Lang::Pl => "pl",
+        smooth_core::config::Lang::Vi => "vi",
+        _ => "en",
+    };
     let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=6&language={lang}&name={}", smooth_core::search::encode(name));
     let link = link.clone();
     thread("towns", move || link.send(Msg::Towns(os::web::get(&url).map(|j| feeds::towns(&j)).unwrap_or_default())));
@@ -454,20 +462,49 @@ fn codex() -> Option<Plan> {
 }
 
 /// `screens`: the ones that need a blurred picture, as id, x, y, width, height.
-pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>) {
+pub fn wallpaper(link: &Link, request: u64, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>, levels: std::collections::BTreeSet<u8>) {
     let link = link.clone();
     thread("wallpaper", move || {
         let small = os::wallpaper::pixels(&os::wallpaper::current(main.0, main.1), 320, 180);
         let accent = smooth_core::color::accent(&small.rgba());
-        let blurred = screens
-            .into_iter()
-            .map(|(id, x, y, w, h)| {
-                let mut p = os::wallpaper::pixels(&os::wallpaper::current(x + w / 2, y + h / 2), (w / 8).max(1) as u32, (h / 8).max(1) as u32);
-                p.blur(9);
-                (id, p)
-            })
-            .collect();
-        link.send(Msg::Wallpaper(small, accent, blurred));
+        let mut blurred = vec![];
+        for (id, x, y, w, h) in screens {
+            let source = os::wallpaper::pixels(&os::wallpaper::current(x + w / 2, y + h / 2), (w / 8).max(1) as u32, (h / 8).max(1) as u32);
+            for &level in &levels {
+                let mut p = source.clone();
+                if level > 0 {
+                    p.blur(level as usize);
+                }
+                blurred.push(((id, level), p));
+            }
+        }
+        link.send(Msg::Wallpaper(request, small, accent, blurred));
+    });
+}
+
+pub fn preset_dialog(link: &Link, export: Option<smooth_core::preset::Preset>) {
+    let link = link.clone();
+    thread("preset", move || {
+        let Some(path) = crate::pick::preset_path(export.is_some()) else {
+            return;
+        };
+        let result = if let Some(p) = export {
+            p.encode().and_then(|s| smooth_core::store::write_atomic(&path, s.as_bytes())).map(|_| None).map_err(|_| ())
+        } else {
+            use std::io::Read;
+            let mut text = String::new();
+            std::fs::File::open(&path).and_then(|f| f.take(256 * 1024 + 1).read_to_string(&mut text)).ok().and_then(|_| smooth_core::preset::Preset::decode(&text)).map(|p| Some(Box::new(p))).ok_or(())
+        };
+        link.send(Msg::PresetFile(result));
+    });
+}
+pub fn link_profile(link: &Link, key: String) {
+    let link = link.clone();
+    thread("choose profile shortcut", move || {
+        if let Some(path) = crate::pick::choose(true) {
+            let matched = os::apps::shortcut_profile(&path).as_ref() == Some(&key);
+            link.send(Msg::ProfileLink(key, matched.then_some(path)));
+        }
     });
 }
 

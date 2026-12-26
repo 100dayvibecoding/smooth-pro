@@ -1,4 +1,4 @@
-//! Which programs are using the microphone or the camera right now.
+//! Which programs are using the microphone, camera or location right now.
 use crate::Post;
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -10,6 +10,7 @@ pub struct InUse {
     /// Program paths or app ids.
     pub microphone: Vec<String>,
     pub camera: Vec<String>,
+    pub location: Vec<String>,
 }
 const STORE: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
 
@@ -58,7 +59,7 @@ pub fn watch(post: Post<InUse>) {
             if RegNotifyChangeKeyValue(k, true, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, Some(e), true).is_err() {
                 return;
             }
-            let now = InUse { microphone: using("microphone"), camera: using("webcam") };
+            let now = InUse { microphone: using("microphone"), camera: using("webcam"), location: using("location") };
             if now != last {
                 last = now.clone();
                 post(now);

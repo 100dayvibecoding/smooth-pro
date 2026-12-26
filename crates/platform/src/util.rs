@@ -64,6 +64,29 @@ pub fn local_now() -> i64 {
     to_local(now())
 }
 
+/// Use the Windows locale's separators, hour padding and day period on the taskbar.
+pub fn local_time_label(now: i64, seconds: bool) -> Option<String> {
+    use windows::Win32::Globalization::{GetTimeFormatEx, TIME_NOSECONDS};
+    let time = SYSTEMTIME { wHour: (now.rem_euclid(86_400) / 3600) as u16, wMinute: (now.rem_euclid(3600) / 60) as u16, wSecond: now.rem_euclid(60) as u16, ..Default::default() };
+    let mut buf = [0; 128];
+    let flags = if seconds { Default::default() } else { TIME_NOSECONDS };
+    let n = unsafe { GetTimeFormatEx(None, flags, Some(&time), None, Some(&mut buf)) };
+    (n > 0).then(|| text(&buf))
+}
+
+/// Use the user's regional short date, including custom separators and day order.
+pub fn short_date(day: smooth_core::date::Date) -> String {
+    use windows::Win32::Globalization::{GetDateFormatEx, DATE_SHORTDATE};
+    let date = SYSTEMTIME { wYear: day.y as u16, wMonth: day.m as u16, wDay: day.d as u16, ..Default::default() };
+    let mut buf = [0; 128];
+    let n = unsafe { GetDateFormatEx(None, DATE_SHORTDATE, Some(&date), None, Some(&mut buf), None) };
+    if n > 0 {
+        text(&buf)
+    } else {
+        day.key()
+    }
+}
+
 pub fn reg_u32(root: HKEY, path: &str, name: &str) -> Option<u32> {
     let (mut v, mut n) = (0u32, 4u32);
     unsafe { RegGetValueW(root, &HSTRING::from(path), &HSTRING::from(name), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as _), Some(&mut n)) }.is_ok().then_some(v)
@@ -102,7 +125,10 @@ pub fn reg_text(root: HKEY, path: &str, name: &str) -> Option<String> {
 }
 /// Live host backdrop blur requires Windows 11 (build 22000+).
 pub fn win11() -> bool {
-    reg_text(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber").and_then(|s| s.parse::<u32>().ok()).is_some_and(|b| b >= 22000)
+    static LIVE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        reg_text(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber").and_then(|s| s.parse::<u32>().ok()).is_some_and(|b| b >= 22000)
+    });
+    *LIVE
 }
 pub fn reg_set_text(root: HKEY, path: &str, name: &str, value: &str) -> Result<()> {
     let v: Vec<u16> = value.encode_utf16().chain([0]).collect();
@@ -142,7 +168,7 @@ pub struct SystemLook {
     pub transparency: bool,
     pub animations: bool,
     pub h24: bool,
-    pub polish: bool,
+    pub language: smooth_core::config::Lang,
     /// The accent colour of Windows as `0xrrggbb`. Programs with moving wallpapers can keep it in step with the picture.
     pub accent: Option<u32>,
 }
@@ -153,13 +179,23 @@ pub fn system_look() -> SystemLook {
         let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut anim as *mut _ as _), Default::default());
         let mut lang = [0u16; 85];
         windows::Win32::Globalization::GetUserDefaultLocaleName(&mut lang);
+        use smooth_core::config::Lang;
+        let language = match windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff {
+            0x2a => Lang::Vi,
+            0x15 => Lang::Pl,
+            _ => match text(&lang).split('-').next() {
+                Some("vi") => Lang::Vi,
+                Some("pl") => Lang::Pl,
+                _ => Lang::En,
+            },
+        };
         let h24 = reg_text(HKEY_CURRENT_USER, r"Control Panel\International", "sShortTime").is_none_or(|f| f.contains('H'));
         SystemLook {
             dark: reg_u32(HKEY_CURRENT_USER, P, "SystemUsesLightTheme") != Some(1),
             transparency: reg_u32(HKEY_CURRENT_USER, P, "EnableTransparency") != Some(0),
             animations: anim.as_bool(),
             h24,
-            polish: windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff == 0x15 || text(&lang).starts_with("pl"),
+            language,
             // Kept as 0xaabbggrr.
             accent: reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\DWM", "AccentColor").map(|c| c.swap_bytes() >> 8),
         }
@@ -176,6 +212,18 @@ pub struct Monitor {
     pub h: i32,
     pub scale: f32,
     pub primary: bool,
+}
+/// The monitor interface path survives a change of display number or desktop position.
+pub fn monitor_identity(m: &Monitor) -> (String, String) {
+    let mut device = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+    let ok = unsafe { EnumDisplayDevicesW(&HSTRING::from(&m.name), 0, &mut device, 1).as_bool() };
+    let key = text(&device.DeviceID);
+    let label = text(&device.DeviceString);
+    if !ok || key.is_empty() {
+        (m.name.clone(), m.name.clone())
+    } else {
+        (key, label)
+    }
 }
 pub fn monitors() -> Vec<Monitor> {
     unsafe extern "system" fn add(m: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {

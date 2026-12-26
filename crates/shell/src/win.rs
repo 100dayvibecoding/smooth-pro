@@ -31,6 +31,7 @@ pub enum Ev {
     Lost,
     Wheel(isize, i32, i32, i32),
     Key(u16),
+    Shortcut(u8),
     Char(char),
     Active(isize, bool),
     /// The shell hook: code and window.
@@ -119,6 +120,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         let (x, y) = ((l.0 & 0xffff) as i16 as i32, (l.0 >> 16 & 0xffff) as i16 as i32);
         let [shell, explorer, call] = IDS.get();
         match m {
+            WM_HOTKEY if (1..=9).contains(&w.0) => push(Ev::Shortcut(w.0 as u8)),
             WM_MOUSEMOVE => {
                 if WATCHED.replace(me) != me {
                     let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
@@ -217,6 +219,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
 
 pub const CLASS: PCWSTR = w!("SmoothShell");
 const HOST: PCWSTR = w!("SmoothShellHost");
+
+pub fn bind(host: isize, key: u8, on: bool) -> bool {
+    unsafe {
+        let _ = UnregisterHotKey(Some(hwnd(host)), key as i32);
+        !on || RegisterHotKey(Some(hwnd(host)), key as i32, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, u32::from(b'0' + key)).is_ok()
+    }
+}
 
 pub fn register() -> Result<()> {
     unsafe {
@@ -328,6 +337,14 @@ pub fn focus(h: isize) {
         let _ = SetFocus(Some(hwnd(h)));
     }
 }
+/// Unlike GetKeyState this also sees releases that went to another window.
+pub fn primary_down() -> bool {
+    unsafe {
+        let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
+        GetAsyncKeyState(button.0 as i32) < 0
+    }
+}
+
 pub fn held(k: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(k.0 as i32) < 0 }
 }

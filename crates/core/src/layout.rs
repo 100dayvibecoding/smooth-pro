@@ -1,5 +1,6 @@
-//! Where the islands go: side by side, the whole row in the middle of the screen.
+//! Placement and reordering of the islands on a screen.
 
+use crate::config::{Alignment, Island};
 use crate::{rect, Rect};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -25,6 +26,116 @@ pub fn row<K: Copy>(items: &[Item<K>], width: f32, gap: f32) -> Vec<Placed<K>> {
         x += i.w + gap;
     }
     out
+}
+
+/// Place the system group at the far right and return the space left for the main row.
+pub fn pin_system(row: &mut [Placed<Island>], width: f32, gap: f32, margin: f32) -> (usize, f32) {
+    let end = row.iter().position(|p| p.kind.system()).unwrap_or(row.len());
+    let mut limit = width - margin;
+    for p in row[end..].iter_mut().rev() {
+        p.x = limit - p.w;
+        limit = p.x - gap;
+    }
+    (end, limit)
+}
+
+/// Align the whole row or the group left after pinning. The anchor may be off-centre
+/// inside the row, so clamp the shift using both ends of the actual group.
+pub fn align(row: &mut [Placed<Island>], width: f32, gap: f32, margin: f32, alignment: Alignment, center_apps: bool, pin_tray: bool) {
+    let (end, limit) = if pin_tray { pin_system(row, width, gap, margin) } else { (row.len(), width - margin) };
+    let group = &mut row[..end];
+    let (Some(first), Some(last)) = (group.first(), group.last()) else { return };
+    let right = last.x + last.w;
+    let left_shift = margin - first.x;
+    let right_shift = limit - right;
+    let shift = match alignment {
+        Alignment::Left => left_shift,
+        Alignment::Right => right_shift,
+        Alignment::Center => {
+            let apps = group.iter().find(|i| center_apps && i.kind == Island::Apps);
+            let center = apps.map_or((first.x + right) / 2.0, |p| p.x + p.w / 2.0);
+            (width / 2.0 - center).min(right_shift).max(left_shift)
+        }
+    };
+    for p in group {
+        p.x += shift;
+    }
+}
+
+/// Choose a slot for Start + apps that leaves similar widths on both sides.
+/// Measure the visible tiles on the chosen screen, counting the space a pinned tray needs.
+/// Prefer the current position in a tie, so repeated clicks leave the order stable.
+pub fn balance_target(row: &[(Island, Rect)], gap: f32, pin_tray: bool) -> Option<Island> {
+    let from = row.iter().position(|(i, _)| *i == Island::Apps)?;
+    let others = row.iter().filter(|(i, _)| *i != Island::Apps);
+    let mut difference = -others.clone().map(|(_, r)| r.w + gap).sum::<f32>();
+    let mut best = (difference.abs(), from, 0);
+    for (index, (kind, r)) in others.enumerate() {
+        if pin_tray && kind.system() {
+            break;
+        }
+        // Crossing a tile adds its width to the left and takes it from the right.
+        difference += 2.0 * (r.w + gap);
+        let slot = index + 1;
+        let candidate = (difference.abs(), from.abs_diff(slot), slot);
+        if candidate < best {
+            best = candidate;
+        }
+    }
+    let slot = best.2;
+    (slot != from).then(|| row[slot].0)
+}
+
+/// A drag uses the slots as they were on press. Animated neighbours and live readings
+/// can move underneath the pointer without changing the insertion thresholds.
+#[derive(Clone, Debug)]
+pub struct IslandDrag {
+    slots: Vec<(Island, Rect)>,
+    from: usize,
+    grip: f32,
+    x: f32,
+}
+
+impl IslandDrag {
+    pub fn new(item: Island, row: impl Iterator<Item = (Island, Rect)>, press: f32, pin_tray: bool) -> Option<Self> {
+        let slots: Vec<_> = row.filter(|(i, _)| !pin_tray || !i.system()).collect();
+        let from = slots.iter().position(|s| s.0 == item)?;
+        let grip = press - slots[from].1.x;
+        Some(Self { slots, from, grip, x: press })
+    }
+
+    pub fn item(&self) -> Island {
+        self.slots[self.from].0
+    }
+
+    pub fn move_pointer(&mut self, x: f32) {
+        self.x = x;
+    }
+
+    pub fn target(&self) -> Island {
+        let to = crossed(self.slots.len(), self.from, self.x, |i| self.slots[i].1.cx());
+        self.slots[to].0
+    }
+
+    /// Only the source monitor previews the move. Other monitors see the committed order on release.
+    pub fn preview(&self, row: &mut [(Island, Rect)], width: f32) {
+        let Some(from) = row.iter().position(|p| p.0 == self.item()) else { return };
+        let target = self.target();
+        let to = row.iter().position(|p| p.0 == target).unwrap_or(from);
+        let w = row[from].1.w;
+        if to > from {
+            let step = row[from + 1].1.x - row[from].1.x;
+            for (_, r) in &mut row[from + 1..=to] {
+                r.x -= step;
+            }
+        } else if to < from {
+            let step = row[from].1.right() - row[from - 1].1.right();
+            for (_, r) in &mut row[to..from] {
+                r.x += step;
+            }
+        }
+        row[from].1.x = (self.x - self.grip).clamp(0.0, (width - w).max(0.0));
+    }
 }
 
 /// One island of a row takes a different width and the others make room for it. `hold` says which
@@ -64,13 +175,17 @@ pub fn fit_apps(count: usize, slot: f32, pad: f32, room: f32) -> usize {
 }
 
 /// Where a dragged thing belongs, given the centres of all things in order (its own included).
-/// A neighbour gives way only once the pointer passes its centre.
+/// A neighbour gives way once the pointer reaches its centre.
 pub fn drop_index(centres: &[f32], from: usize, x: f32) -> usize {
+    crossed(centres.len(), from, x, |i| centres[i])
+}
+
+fn crossed(len: usize, from: usize, x: f32, center: impl Fn(usize) -> f32) -> usize {
     let mut i = from;
-    while i + 1 < centres.len() && x > centres[i + 1] {
+    while i + 1 < len && x >= center(i + 1) {
         i += 1;
     }
-    while i > 0 && x < centres[i - 1] {
+    while i > 0 && x <= center(i - 1) {
         i -= 1;
     }
     i
@@ -141,6 +256,58 @@ mod tests {
         assert_eq!(fit_apps(6, 40.0, 10.0, 210.0), 4);
         assert_eq!(fit_apps(3, 40.0, 10.0, 0.0), 0);
     }
+    #[test]
+    fn balance_moves_the_app_group_only_and_accounts_for_a_docked_clock() {
+        use Island::*;
+        let tile = |kind, w| (kind, rect(0.0, 0.0, w, 40.0));
+        let mut row = vec![tile(Pill, 96.0), tile(Apps, 510.0), tile(Disk, 92.0), tile(Network, 144.0), tile(Cpu, 124.0), tile(Tray, 60.0), tile(Status, 220.0)];
+        assert_eq!(balance_target(&row, 8.0, true), Some(Network));
+        move_item(&mut row, 1, 3);
+        assert_eq!(balance_target(&row, 8.0, true), None);
+        row = vec![tile(Apps, 200.0), tile(Pill, 80.0), tile(Tray, 72.0), tile(Status, 200.0)];
+        assert_eq!(balance_target(&row, 8.0, true), Some(Pill));
+        assert_eq!(balance_target(&row, 8.0, false), Some(Tray));
+        assert_eq!(balance_target(&row[1..], 8.0, true), None);
+    }
+
+    #[test]
+    fn a_drag_uses_stable_centres_and_never_crosses_a_pinned_tray() {
+        use Island::*;
+        let row = [
+            (Apps, rect(20.0, 0.0, 300.0, 40.0)),
+            (Cpu, rect(328.0, 0.0, 120.0, 40.0)),
+            (Disk, rect(456.0, 0.0, 80.0, 40.0)),
+            (Tray, rect(600.0, 0.0, 50.0, 40.0)),
+            (Status, rect(658.0, 0.0, 200.0, 40.0)),
+        ];
+        let drag = |i, pinned| IslandDrag::new(i, row.into_iter(), 346.0, pinned);
+        assert!(drag(Tray, true).is_none());
+        let mut d = drag(Cpu, true).unwrap();
+        let mut preview = row;
+        d.move_pointer(495.0);
+        assert_eq!(d.target(), Cpu);
+        d.move_pointer(496.0);
+        assert_eq!(d.target(), Disk, "a drop on the exact centre counts");
+        d.move_pointer(497.0);
+        d.preview(&mut preview, 900.0);
+        assert_eq!(preview[1].1.x, 479.0, "keeps the 18px grip");
+        assert_eq!(preview[2].1.x, 328.0);
+        assert_eq!(&preview[3..], &row[3..]);
+        assert_eq!(d.target(), Disk);
+        d.move_pointer(950.0);
+        assert_eq!(d.target(), Disk);
+        d.move_pointer(497.0);
+        assert_eq!(d.target(), Disk);
+        d.move_pointer(170.0);
+        preview = row;
+        d.preview(&mut preview, 900.0);
+        assert_eq!(d.target(), Apps);
+        assert_eq!(preview[0].1.x, 148.0);
+        let mut all = drag(Cpu, false).unwrap();
+        all.move_pointer(900.0);
+        assert_eq!(all.target(), Status);
+    }
+
     #[test]
     fn neighbours_wait_for_the_pointer() {
         let c = [20.0, 60.0, 100.0, 140.0];

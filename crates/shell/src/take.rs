@@ -13,9 +13,7 @@ use windows::Win32::System::Memory::*;
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_MBUTTON, MK_RBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
-use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
 
 /// What is being dragged.
 pub enum Load {
@@ -97,8 +95,7 @@ unsafe fn drag(load: &Load) -> Result<bool> {
             Load::Files(f) => files(f)?,
             Load::Text(t) => text(t)?,
         };
-        let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
-        if GetAsyncKeyState(button.0 as i32) >= 0 {
+        if !crate::win::primary_down() {
             return Ok(false);
         }
         let source: IDropSource = Source.into();

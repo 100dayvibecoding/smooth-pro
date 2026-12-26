@@ -5,6 +5,7 @@ use crate::overlay::{grows_from, panel_owner, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
+use smooth_core::config::{ClickAction, Island};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
@@ -30,7 +31,28 @@ impl App {
         if at.slot == Slot::Menu {
             self.close_menu();
         }
+        let selected = self.st.arranging.take();
+        if selected.is_some() {
+            self.dirty |= topic::VIEW;
+        }
         match a {
+            Act::Design(cmd) => self.design(cmd, at.monitor),
+            Act::Arrange(i) => {
+                if let Some((from, _)) = selected {
+                    self.set(|c| c.bar.move_to(from, i));
+                } else {
+                    self.st.arranging = Some((i, i));
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Act::BalanceApps => {
+                let Some(screen) = self.screen(at.monitor) else { return };
+                let row: Vec<_> = screen.bar.iter().map(|(i, s)| (*i, s.rect)).collect();
+                let cfg = &self.st.cfg;
+                if let Some(target) = smooth_core::layout::balance_target(&row, cfg.bar.spacing as f32, cfg.tray.align_right) {
+                    self.set(|c| c.bar.move_to(Island::Apps, target));
+                }
+            }
             Act::None | Act::Slide(_) => {}
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
@@ -49,18 +71,37 @@ impl App {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
                 } else {
-                    let from = (self.st.cfg.bar.floating_panels && panel_owner(&w).is_some() || matches!(w, What::Widget(smooth_core::config::Island::Apps))).then_some(at.from);
+                    let from = (grows_from(&self.st, &w).is_none() && panel_owner(&w).is_some()
+                        || matches!(w, What::Overflow | What::Keyboard | What::Calendar | What::Widget(smooth_core::config::Island::Apps)))
+                    .then_some(at.from);
                     self.open(w, Some(at.monitor), from)
                 }
             }
             Act::Close => self.close(true),
 
+            Act::App(id) | Act::NewWindow(id) if id.starts_with("folder:") => {
+                self.open_menu(What::Menu(Menu::Folder(id["folder:".len()..].into())), at.monitor, at.x, at.y);
+            }
             Act::App(id) => self.app(&id, at.monitor),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
             Act::Launch(id) => self.launch(id, false),
             Act::Admin(id) => self.launch(id, true),
             Act::NewWindow(id) => self.launch(id, false),
+            Act::EditButton(id) => {
+                self.set_field(None);
+                self.st.editing_button = Some(id.clone());
+                let rules = &self.st.cfg.bar.grouping;
+                for (field, values) in [(Field::Alias, &rules.aliases), (Field::BadgeColor, &rules.colors), (Field::FolderName, &rules.folders)] {
+                    self.st.drafts.insert(field, TextBox::new(values.get(&id).map_or("", String::as_str)));
+                }
+                self.open(What::Settings(Page::Apps), Some(at.monitor), None);
+            }
+            Act::LinkProfile(key) => {
+                self.close(false);
+                jobs::link_profile(&self.link, key);
+            }
             Act::Pin(id) => {
+                let Some(id) = self.st.target(&id) else { return };
                 let mut v = self.st.pins().to_vec();
                 if !v.contains(&id) {
                     v.push(id);
@@ -69,7 +110,8 @@ impl App {
             }
             Act::Unpin(id) => {
                 let mut v = self.st.pins().to_vec();
-                v.retain(|p| *p != id);
+                let group = self.st.groups.buttons.get(&id);
+                v.retain(|p| *p != id && !group.is_some_and(|b| b.pins.contains(p)));
                 self.set(|c| c.bar.pins = Some(v));
             }
             Act::StartPin(id, on) => {
@@ -104,7 +146,10 @@ impl App {
                 }
             }
             Act::EndTask(id) => {
-                let mut pids: Vec<u32> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd) == Some(&id)).map(|w| w.pid).collect();
+                if !self.st.can_end(&id, at.monitor) {
+                    return;
+                }
+                let mut pids: Vec<u32> = self.st.windows_on(&id, at.monitor).into_iter().map(|w| w.pid).collect();
                 pids.sort_unstable();
                 pids.dedup();
                 let failed = pids.into_iter().filter(|p| !wins::end_task(*p)).count();
@@ -228,7 +273,11 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Act::Month => {
-                self.st.month ^= true;
+                if self.panel() == Some(&What::Calendar) {
+                    self.st.calendar_month ^= true;
+                } else {
+                    self.st.month ^= true;
+                }
                 self.dirty |= topic::VIEW;
             }
             Act::EventDelete(i) => {
@@ -315,10 +364,37 @@ impl App {
                 self.dirty |= topic::POWER;
             }
 
+            Act::Keyboard(profile) => {
+                self.close(true);
+                if smooth_platform::keyboard::select(profile).is_err() {
+                    self.say(tr("Keyboard layout"), tr("Use Win + Space to switch layouts"));
+                }
+                self.later(Tick::InputLanguage, 100);
+            }
+            Act::TouchKeyboard => {
+                let input = self.screen(at.monitor).map(|s| s.input).unwrap_or_default();
+                self.close(true);
+                if !smooth_platform::keyboard::show_touch(input).unwrap_or(false) {
+                    util::open("osk.exe");
+                }
+            }
+            Act::Desktop => {
+                self.close(true);
+                if !self.run.hands_off {
+                    let _ = wins::toggle_desktop();
+                }
+            }
+            Act::WindowsNotifications => {
+                self.close(true);
+                if !self.run.hands_off {
+                    smooth_platform::keys::notifications();
+                }
+            }
             Act::Tray(i) => {
-                let again = self.tray_click.take().is_some_and(|(k, t)| k == i && t.elapsed() < tray::double_click_time());
+                let Some(icon) = self.st.tray.get(i) else { return };
+                let again = self.tray_click.take().is_some_and(|(h, uid, t)| (h, uid) == (icon.hwnd, icon.uid) && t.elapsed() < tray::double_click_time());
                 if !again {
-                    self.tray_click = Some((i, Instant::now()));
+                    self.tray_click = Some((icon.hwnd, icon.uid, Instant::now()));
                     self.later(Tick::TrayClick, tray::double_click_time().as_millis() as u64);
                 }
                 self.tray_icon(i, at, if again { tray::Click::Double } else { tray::Click::Left });
@@ -360,7 +436,15 @@ impl App {
                 self.set_field(None);
                 self.set(|c| c.weather.town = Some(t));
             }
-            Act::Set(f) => self.set(|c| f(c)),
+            Act::Set(f) => {
+                if matches!(self.panel(), Some(What::Settings(_))) {
+                    self.set_field(None);
+                }
+                self.set(|c| f(c));
+                if matches!(self.panel(), Some(What::Settings(Page::Look))) {
+                    self.st.color_fields();
+                }
+            }
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());
@@ -378,6 +462,9 @@ impl App {
             }
             Act::LookForUpdate => self.look_for_update(),
             Act::Update => {
+                if cfg!(feature = "msi") {
+                    return;
+                }
                 if let (Some(r), false) = (self.st.update.newer().cloned(), self.st.update.busy()) {
                     self.st.update.stage = Stage::Fetching(0.0);
                     self.dirty |= topic::UPDATE;
@@ -415,7 +502,13 @@ impl App {
         let Some(first) = w.first().copied() else {
             return self.launch(id.to_string(), false);
         };
+        let buttons = &self.st.cfg.bar.buttons;
+        if w.len() > 1 && buttons.click == ClickAction::List {
+            self.open(What::Windows(id.into()), Some(monitor), None);
+            return;
+        }
         match front.filter(|_| !away) {
+            Some(_) if w.len() == 1 && !buttons.minimize_active || w.len() > 1 && buttons.click == ClickAction::Recent => self.close(false),
             Some(i) if w.len() == 1 => {
                 self.close(false);
                 self.poke(id, Poke::Dip);
@@ -446,11 +539,20 @@ impl App {
         wins::activate(w);
     }
     fn launch(&mut self, id: String, admin: bool) {
+        let Some(target) = self.st.target(&id) else {
+            self.say(tr("Profile shortcut"), tr("Choose a shortcut for this profile."));
+            return;
+        };
+        let key = self.st.button_key(&id);
+        if self.st.cfg.bar.grouping.links.contains_key(key) && apps::shortcut_profile(&target).as_deref() != Some(key) {
+            self.say(tr("Profile shortcut"), tr("Choose a shortcut for this profile."));
+            return;
+        }
         self.expect();
         self.close(false);
         self.starts(&id);
         util::thread("launch", move || {
-            apps::launch(&id, admin);
+            apps::launch(&target, admin);
         });
     }
     fn timer(&mut self, secs: i64, focus: bool) {
@@ -471,7 +573,7 @@ impl App {
         }
         self.dirty |= topic::NOTES;
     }
-    fn tray_icon(&mut self, i: usize, at: At, c: tray::Click) {
+    pub fn tray_icon(&mut self, i: usize, at: At, c: tray::Click) {
         // Keyboard users can have their pointer on an entirely different monitor.
         if let (Some(t), Some(screen)) = (self.st.tray.get(i).cloned(), self.screen(at.monitor)) {
             let x = screen.m.x + (at.x * screen.scale).round() as i32;
@@ -509,6 +611,19 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
+            Field::FindSetting => {
+                if let Some(cmd) = crate::views::settings::find::first(&text) {
+                    self.design(cmd, self.st.monitor);
+                }
+            }
+            Field::FindApp => {
+                let m = self.st.monitor;
+                if let Some(ctx) = self.screen(m).map(|s| s.ctx) {
+                    if let Some((_, act)) = crate::views::widgets::more(&self.st, ctx).into_iter().next() {
+                        self.act(act, self.keyboard());
+                    }
+                }
+            }
             Field::Search | Field::Filter | Field::Clips => {}
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
@@ -583,7 +698,17 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::DisplayColor(_)
+            | Field::Hex(_)
+            | Field::Number(_)
+            | Field::PresetName
+            | Field::Name
+            | Field::HomeText
+            | Field::Alias
+            | Field::BadgeColor
+            | Field::FolderName
+            | Field::Font
+            | Field::Github => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -591,7 +716,60 @@ impl App {
         let Some(f) = self.st.field else { return };
         let t = self.st.draft(f).trim().to_string();
         match f {
+            Field::DisplayColor(id) => {
+                let Some(key) = self.st.displays.iter().find(|d| d.screen.id == id).map(|m| m.key.clone()) else { return };
+                let valid = smooth_core::color::Color::parse(&t);
+                if valid.is_some() || t.is_empty() {
+                    self.set(|c| {
+                        let f = &mut c.context.screens.entry(key).or_default().finish;
+                        f.paint = valid.map(|_| smooth_core::appearance::Paint::Custom);
+                        f.color = valid.map(|color| color.hex().to_uppercase());
+                    });
+                } else {
+                    self.st.editor.message = tr("Enter a colour like #83ABFF.").into();
+                }
+                self.st.drafts.remove(&f);
+            }
+            Field::Hex(sw) => {
+                let scope = self.st.editor.scope;
+                if t.is_empty() || smooth_core::color::Color::parse(&t).is_some() {
+                    let old = sw.value(&self.st.cfg, scope);
+                    if t != old && !(t.is_empty() && old == "windows") {
+                        self.set(|c| sw.set(c, scope, &t));
+                    }
+                } else {
+                    self.st.editor.message = tr("Enter a colour like #83ABFF.").into();
+                }
+                self.st.color_fields();
+            }
+            Field::Number(k) => {
+                if let Ok(n) = t.parse::<i32>() {
+                    self.set(k.assign(&self.st, Some(n)));
+                }
+                self.st.drafts.remove(&f);
+            }
             Field::Name => self.set(|c| c.general.name = t),
+            Field::HomeText => self.set(|c| c.bar.home_tile.text = t.chars().take(80).collect()),
+            Field::Alias | Field::BadgeColor | Field::FolderName => {
+                let Some(key) = self.st.editing_button.clone() else { return };
+                if f == Field::BadgeColor && !t.is_empty() && smooth_core::color::Color::parse(&t).is_none() {
+                    self.say(tr("Colour"), tr("Enter a colour like #83ABFF."));
+                    return;
+                }
+                self.set(|c| {
+                    let rule = &mut c.bar.grouping;
+                    let map = match f {
+                        Field::Alias => &mut rule.aliases,
+                        Field::FolderName => &mut rule.folders,
+                        _ => &mut rule.colors,
+                    };
+                    if t.is_empty() {
+                        map.remove(&key);
+                    } else {
+                        map.insert(key, t.chars().take(40).collect());
+                    }
+                });
+            }
             Field::Font => self.set(|c| c.look.font = t),
             Field::Github => {
                 // A pasted address of the profile is fine too.

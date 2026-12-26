@@ -2,17 +2,18 @@
 
 pub fn fold(c: char) -> char {
     match c.to_lowercase().next().unwrap_or(c) {
-        'ą' | 'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a',
+        'ą' | 'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'ă' | 'ạ'..='ặ' => 'a',
         'ć' | 'ç' | 'č' => 'c',
-        'ę' | 'é' | 'è' | 'ê' | 'ë' | 'ě' => 'e',
-        'í' | 'ì' | 'î' | 'ï' => 'i',
+        'đ' => 'd',
+        'ę' | 'é' | 'è' | 'ê' | 'ë' | 'ě' | 'ẹ'..='ệ' => 'e',
+        'í' | 'ì' | 'î' | 'ï' | 'ĩ' | 'ỉ' | 'ị' => 'i',
         'ł' => 'l',
         'ń' | 'ñ' | 'ň' => 'n',
-        'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' => 'o',
+        'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' | 'ơ' | 'ọ'..='ợ' => 'o',
         'ś' | 'š' | 'ß' => 's',
-        'ú' | 'ù' | 'û' | 'ü' | 'ů' => 'u',
+        'ú' | 'ù' | 'û' | 'ü' | 'ů' | 'ũ' | 'ư' | 'ụ'..='ự' => 'u',
         'ź' | 'ż' | 'ž' => 'z',
-        'ý' | 'ÿ' => 'y',
+        'ý' | 'ÿ' | 'ỳ'..='ỹ' => 'y',
         c => c,
     }
 }
@@ -134,6 +135,12 @@ mod tests {
         assert_eq!(best("qqq", &apps), None);
         assert_eq!(best("", &apps), None);
         assert!(score("steam", "Steam") > score("steam", "Steam Support Center"));
+    }
+    #[test]
+    fn vietnamese_search_accepts_plain_letters() {
+        for (query, name) in [("cai dat", "Cài đặt"), ("bo cuc taskbar", "Bố cục Taskbar"), ("duong dan", "Đường dẫn"), ("tieng viet", "Tiếng Việt"), ("xu ly", "Xử lý")] {
+            assert_eq!(score(query, name), score(query, query));
+        }
     }
     #[test]
     fn urls_and_shortcuts() {

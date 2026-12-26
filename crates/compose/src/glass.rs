@@ -37,25 +37,31 @@ pub enum Backdrop {
     Solid,
 }
 
+#[derive(Clone)]
 pub struct GlassStyle {
     pub backdrop: Backdrop,
     pub shadow: CompositionNineGridBrush,
     pub shadow_reach: f32,
+    pub shadow_opacity: f32,
+    pub shadow_offset: f32,
+    pub border: f32,
+    pub highlight: f32,
+    pub saturation: f32,
 }
 
 impl GlassStyle {
-    pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, strength: f32) -> Result<GlassStyle> {
-        let (reach, corner) = ((34.0 * scale).round(), (22.0 * scale).round());
+    pub fn new(gfx: &Rc<Gfx>, scale: f32, extent: u8, corner: u8) -> Result<GlassStyle> {
+        let (reach, corner) = ((extent as f32 * scale).round().max(1.0), (corner as f32 * scale).round());
         let inset = reach + corner;
         let n = (inset * 2.0) as u32 + 2;
-        let px = shadow_pixels(n, reach, corner, strength);
+        let px = shadow_pixels(n, reach, corner, 1.0);
         let layer = gfx.layer()?;
         layer.paint(n as f32, n as f32, 1.0, |p| p.raw(n, n, &px))?;
         layer.stretch()?;
         let nine = gfx.compositor.CreateNineGridBrush()?;
         nine.SetInsets(inset)?;
         nine.SetSource(layer.brush())?;
-        Ok(GlassStyle { backdrop, shadow: nine, shadow_reach: reach })
+        Ok(GlassStyle { backdrop: Backdrop::Solid, shadow: nine, shadow_reach: reach, shadow_opacity: 1.0, shadow_offset: (reach * 0.18).round(), border: 1.0, highlight: 0.7, saturation: 1.0 })
     }
 }
 
@@ -151,9 +157,10 @@ impl Glass {
         let rim = c.CreateShapeVisual()?;
         rim.SetSize(Vector2 { X: overlay.0, Y: overlay.1 })?;
         let line = c.CreateRoundedRectangleGeometry()?;
-        line.StartAnimation(h!("Offset"), &expr(h!("Vector2(g.px - g.w * g.ax + 0.5, g.py - g.h * g.ay + 0.5)"))?)?;
-        line.StartAnimation(h!("Size"), &expr(h!("Vector2(Max(g.w - 1, 0), Max(g.h - 1, 0))"))?)?;
-        line.StartAnimation(h!("CornerRadius"), &expr(h!("Vector2(Min(g.r, g.h / 2) - 0.5, Min(g.r, g.h / 2) - 0.5)"))?)?;
+        props.InsertScalar(h!("stroke"), 1.0)?;
+        line.StartAnimation(h!("Offset"), &expr(h!("Vector2(g.px - g.w * g.ax + g.stroke / 2, g.py - g.h * g.ay + g.stroke / 2)"))?)?;
+        line.StartAnimation(h!("Size"), &expr(h!("Vector2(Max(g.w - g.stroke, 0), Max(g.h - g.stroke, 0))"))?)?;
+        line.StartAnimation(h!("CornerRadius"), &expr(h!("Vector2(Max(Min(g.r, g.h / 2) - g.stroke / 2, 0), Max(Min(g.r, g.h / 2) - g.stroke / 2, 0))"))?)?;
         let shape = c.CreateSpriteShapeWithGeometry(&line)?;
         shape.SetStrokeThickness(1.0)?;
         rim.Shapes()?.Append(&shape)?;
@@ -203,24 +210,27 @@ impl Glass {
 
     pub fn style(&self, s: &GlassStyle, p: &Palette) -> Result<()> {
         let c = &self.gfx.compositor;
-        match &s.backdrop {
-            Backdrop::Live => {
-                if let Ok(behind) = c.CreateHostBackdropBrush() {
-                    // Raw blur washes colours out; put some life back.
-                    let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
-                    let fx = Effect::saturation(src.cast::<IGraphicsEffectSource>()?, if p.dark { 1.55 } else { 1.35 });
-                    let brush = c.CreateEffectFactory(&fx)?.CreateBrush()?;
-                    brush.SetSourceParameter(h!("behind"), &behind)?;
-                    self.backdrop.SetBrush(&brush)?;
-                } else {
-                    self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?;
-                }
+        let apply = || -> Result<()> {
+            let source: CompositionBrush = match &s.backdrop {
+                Backdrop::Live => c.CreateHostBackdropBrush()?.cast()?,
+                Backdrop::Wallpaper(b) => b.clone(),
+                Backdrop::Solid => return self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?),
+            };
+            if (s.saturation - 1.0).abs() < 0.001 {
+                return self.backdrop.SetBrush(&source);
             }
-            Backdrop::Wallpaper(b) => self.backdrop.SetBrush(b)?,
-            Backdrop::Solid => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?,
+            let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
+            let fx = Effect::saturation(src.cast::<IGraphicsEffectSource>()?, s.saturation);
+            let brush = c.CreateEffectFactory(&fx)?.CreateBrush()?;
+            brush.SetSourceParameter(h!("behind"), &source)?;
+            self.backdrop.SetBrush(&brush)
+        };
+        let available = apply().is_ok();
+        if !available {
+            self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?;
         }
         if let Some(f) = &*self.frost.borrow() {
-            let live = matches!(s.backdrop, Backdrop::Live);
+            let live = available && matches!(s.backdrop, Backdrop::Live);
             if live {
                 let src = CompositionEffectSourceParameter::Create(h!("below"))?;
                 let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, s.shadow_reach * 0.6))?.CreateBrush()?;
@@ -251,13 +261,29 @@ impl Glass {
         rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
         rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim))?)?;
-        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * 0.3)))?)?;
-        self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?.SetStrokeBrush(&rim)?;
+        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * (1.0 - s.highlight))))?)?;
+        let shape = self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?;
+        self.props.InsertScalar(h!("stroke"), s.border)?;
+        self.rim.SetIsVisible(s.border > 0.0 && p.rim.a > 0.0)?;
+        shape.SetStrokeThickness(s.border.max(1.0))?;
+        shape.SetStrokeBrush(&rim)?;
 
         self.shadow.SetBrush(&s.shadow)?;
+        self.shadow.SetOpacity(s.shadow_opacity)?;
+        self.shadow.SetIsVisible(s.shadow_opacity > 0.0)?;
         let r = s.shadow_reach;
-        self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + {}, 0)", (r * 0.18).round())))?)?;
+        self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + ({}), 0)", s.shadow_offset)))?)?;
         self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
+    }
+
+    /// A joined taskbar draws one common backdrop. Its buttons keep their own
+    /// content, compositor clips, animation and hit rectangles.
+    pub fn background(&self, visible: bool) -> Result<()> {
+        let opacity = if visible { 1.0 } else { 0.0 };
+        self.backdrop.SetOpacity(opacity)?;
+        self.tint.SetOpacity(opacity)?;
+        self.rim.SetOpacity(opacity)?;
+        self.shadow.SetIsVisible(visible && self.shadow.Opacity()? > 0.0)
     }
 
     pub fn resize_overlay(&self, w: f32, h: f32) -> Result<()> {

@@ -146,7 +146,19 @@ impl Lister {
                 if t.is_empty() {
                     return None;
                 }
-                let o = owners.entry(id(h)).or_insert_with(|| owner_of(h)).clone();
+                let mut pid = 0;
+                unsafe {
+                    GetWindowThreadProcessId(h, Some(&mut pid));
+                }
+                let o = owners.entry(id(h)).or_insert_with(|| owner_of(h));
+                if pid != o.pid {
+                    *o = owner_of(h);
+                } else if o.exe.rsplit('\\').next().is_some_and(|file| ["chrome.exe", "msedge.exe", "brave.exe"].iter().any(|browser| file.eq_ignore_ascii_case(browser))) {
+                    // Chromium sometimes publishes the profile after the first window event.
+                    // An EXE/process match cannot identify a particular profile.
+                    o.aumid = window_aumid(h).unwrap_or_default();
+                }
+                let o = o.clone();
                 let monitor = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST).0 as isize };
                 Some(Win { hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized: unsafe { IsIconic(h).as_bool() }, monitor })
             })
@@ -154,6 +166,15 @@ impl Lister {
         let live: std::collections::HashSet<isize> = out.iter().map(|w| w.hwnd).collect();
         owners.retain(|h, _| live.contains(h));
         out
+    }
+}
+
+pub fn toggle_desktop() -> windows::core::Result<()> {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+    use windows::Win32::UI::Shell::{IShellDispatch4, Shell};
+    unsafe {
+        let shell: IShellDispatch4 = CoCreateInstance(&Shell, None, CLSCTX_ALL)?;
+        shell.ToggleDesktop()
     }
 }
 

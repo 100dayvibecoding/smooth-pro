@@ -41,7 +41,7 @@ pub struct Process {
 #[derive(Default)]
 pub struct Sampler {
     cpu: (u64, u64),
-    net: Option<(u64, u64, Instant)>,
+    net: Option<(u32, u64, u64, Instant)>,
     /// Idle time and clock of each drive, by its number.
     drives: std::collections::HashMap<u32, (i64, i64)>,
     per_process: std::collections::HashMap<u32, u64>,
@@ -62,6 +62,9 @@ fn cpu_times() -> (u64, u64) {
 
 impl Sampler {
     pub fn sample(&mut self) -> Stats {
+        self.sample_on(0)
+    }
+    pub fn sample_on(&mut self, interface: u32) -> Stats {
         let (idle, total) = cpu_times();
         let (di, dt) = (idle.saturating_sub(self.cpu.0), total.saturating_sub(self.cpu.1));
         let first = self.cpu.1 == 0;
@@ -70,14 +73,18 @@ impl Sampler {
         unsafe {
             let _ = GlobalMemoryStatusEx(&mut m);
         }
-        let (rx, tx) = traffic();
-        let now = Instant::now();
-        let (mut down, mut up) = (0.0, 0.0);
-        if let Some((r0, t0, at)) = self.net {
-            let s = (now - at).as_secs_f64().max(0.001);
-            (down, up) = (rx.saturating_sub(r0) as f64 / s, tx.saturating_sub(t0) as f64 / s);
+        let previous = self.net.take();
+        if let Some((id, rx, tx)) = traffic(interface) {
+            self.net = Some((id, rx, tx, Instant::now()));
         }
-        self.net = Some((rx, tx, now));
+        let (mut down, mut up) = (0.0, 0.0);
+        if let (Some((old, r, t, start)), Some((id, rx, tx, now))) = (previous, self.net) {
+            if id == old {
+                let elapsed = now.duration_since(start).as_secs_f64().max(0.001);
+                down = rx.saturating_sub(r) as f64 / elapsed;
+                up = tx.saturating_sub(t) as f64 / elapsed;
+            }
+        }
         let mut disks = disks();
         self.activity(&mut disks);
         Stats { cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 }, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks, down, up }
@@ -144,18 +151,30 @@ impl Sampler {
     }
 }
 
-fn traffic() -> (u64, u64) {
+pub fn adapters() -> Vec<(u32, String)> {
     unsafe {
-        // Only the interface that leads to the internet; virtual ones would count twice.
-        let mut i = 0u32;
-        if GetBestInterface(u32::from_le_bytes([1, 1, 1, 1]), &mut i) != 0 {
-            return (0, 0);
+        let mut table = std::ptr::null_mut();
+        if GetIfTable2(&mut table).is_err() || table.is_null() {
+            return vec![];
+        }
+        let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
+        let mut out: Vec<_> = rows.iter().filter(|r| r.Type != 24 && r.Type != 131).map(|r| (r.InterfaceIndex, crate::util::text(&r.Alias))).filter(|(_, s)| !s.is_empty()).collect();
+        FreeMibTable(table.cast());
+        out.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+        out
+    }
+}
+
+fn traffic(mut i: u32) -> Option<(u32, u64, u64)> {
+    unsafe {
+        if i == 0 && GetBestInterface(u32::from_le_bytes([1, 1, 1, 1]), &mut i) != 0 {
+            return None;
         }
         let mut row = MIB_IF_ROW2 { InterfaceIndex: i, ..Default::default() };
         if GetIfEntry2(&mut row).is_err() {
-            return (0, 0);
+            return None;
         }
-        (row.InOctets, row.OutOctets)
+        Some((i, row.InOctets, row.OutOctets))
     }
 }
 
@@ -187,13 +206,21 @@ fn drive_times(n: u32) -> Option<(i64, i64)> {
 
 /// The letters of the disks that are built in, or behave like it.
 pub(crate) fn fixed() -> Vec<char> {
+    letters(false)
+}
+fn letters(removable: bool) -> Vec<char> {
     const FIXED: u32 = 3;
     let mask = unsafe { GetLogicalDrives() };
     let letters = (0..26u32).filter(|i| mask & (1 << i) != 0).map(|i| (b'A' + i as u8) as char);
-    letters.filter(|l| unsafe { GetDriveTypeW(&HSTRING::from(format!("{l}:\\"))) == FIXED }).collect()
+    letters
+        .filter(|l| unsafe {
+            let kind = GetDriveTypeW(&HSTRING::from(format!("{l}:\\")));
+            kind == FIXED || (removable && kind == 2)
+        })
+        .collect()
 }
 pub fn disks() -> Vec<Disk> {
-    fixed()
+    letters(true)
         .into_iter()
         .filter_map(|letter| unsafe {
             let root = HSTRING::from(format!("{letter}:\\"));

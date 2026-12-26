@@ -135,9 +135,12 @@ pub struct Sprite {
 #[derive(Clone)]
 pub enum Drawn {
     Icon(Rc<Bitmap>, f32),
+    Badged(Rc<Bitmap>, String, Color, bool),
+    Folder(Vec<Rc<Bitmap>>),
     /// Name to take a letter from while there is no icon.
     Letter(String),
     Dot(Color),
+    Chevron(bool),
     /// The mark of Start.
     Mark,
 }
@@ -146,7 +149,10 @@ impl PartialEq for Drawn {
         match (self, o) {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
+            (Drawn::Badged(a, x, c, i), Drawn::Badged(b, y, d, j)) => Rc::ptr_eq(a, b) && x == y && c == d && i == j,
+            (Drawn::Folder(a), Drawn::Folder(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| Rc::ptr_eq(x, y)),
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
+            (Drawn::Chevron(a), Drawn::Chevron(b)) => a == b,
             (Drawn::Mark, Drawn::Mark) => true,
             _ => false,
         }
@@ -182,11 +188,21 @@ pub struct Ui<'a, 'p> {
 /// What depends on the screen the view is on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ctx {
+    /// Visible widgets on the second line of a narrow taskbar.
+    pub wrapped: u32,
+    /// Bit set for widgets sent to the overflow on this screen.
+    pub extra: u32,
     /// How many app buttons fit in the bar.
     pub apps: usize,
     pub monitor: isize,
     pub w: f32,
     pub h: f32,
+}
+
+impl Ctx {
+    pub fn second_row(self, item: smooth_core::config::Island) -> bool {
+        self.wrapped & (1 << item as u32) != 0
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -390,8 +406,31 @@ pub fn letter(p: &Painter, c: &Palette, name: &str, r: Rect) {
 pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
     match d {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
+        Drawn::Folder(icons) => {
+            p.fill(r, r.h * 0.26, c.accent.alpha(0.26));
+            if icons.is_empty() {
+                p.icon(g::FOLDER, r, r.h * 0.65, c.accent);
+            }
+            let cell = r.h * 0.42;
+            for (n, icon) in icons.iter().enumerate() {
+                let x = r.cx() + if n % 2 == 0 { -cell } else { 0.0 };
+                let y = r.cy() + if n < 2 { -cell } else { 0.0 };
+                p.image_fit(icon, rect(x, y, cell, cell).inset(0.5, 0.5), 1.0);
+            }
+        }
+        Drawn::Badged(b, label, color, left) => {
+            p.image_fit(b, r, 1.0);
+            let side = (r.h * 0.53).clamp(11.0, 18.0).min(r.w);
+            let x = if *left { r.x } else { r.right() - side };
+            let badge = rect(x, r.y, side, side);
+            p.fill(badge, side / 2.0, *color);
+            p.stroke(badge.inset(0.5, 0.5), side / 2.0, 1.0, c.solid);
+            let fg = if color.contrast(Color::WHITE) > color.contrast(Color::BLACK) { Color::WHITE } else { Color::BLACK };
+            p.text(label, badge, Ui::style(if label.len() > 1 { side * 0.54 } else { side * 0.66 }, 700, fg, Align::Center));
+        }
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
+        Drawn::Chevron(up) => p.icon(if *up { g::UP } else { g::DOWN }, r, 12.0, c.text),
         // Four drops around a point.
         Drawn::Mark => {
             for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
@@ -413,5 +452,5 @@ pub fn bytes(n: u64) -> String {
         _ => (n / 1024.0, "KB"),
     };
     let s = if v >= 100.0 || u == "KB" { format!("{v:.0}") } else { format!("{v:.1}") };
-    format!("{} {u}", if smooth_core::i18n::polish() { s.replace('.', ",") } else { s })
+    format!("{} {u}", if smooth_core::i18n::decimal_comma() { s.replace('.', ",") } else { s })
 }

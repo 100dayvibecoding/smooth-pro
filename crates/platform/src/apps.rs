@@ -219,6 +219,20 @@ fn item(id: &str) -> Result<IShellItem> {
     }
 }
 
+/// Match an existing shortcut using shell properties, without reading any browser data.
+pub fn shortcut_profile(path: &str) -> Option<String> {
+    if !path.to_ascii_lowercase().ends_with(".lnk") || !Path::new(path).is_file() {
+        return None;
+    }
+    let it: IShellItem2 = item(path).ok()?.cast().ok()?;
+    let target = prop(&it, &PKEY_Link_TargetParsingPath);
+    let aumid = prop(&it, &PKEY_AppUserModel_ID);
+    if target.is_empty() || !prop(&it, &PKEY_Link_Arguments).to_ascii_lowercase().contains("--profile-directory=") {
+        return None;
+    }
+    smooth_core::groups::profile_key(&aumid, &target)
+}
+
 /// The icon of an app id or of any file. `px` is the wanted size in pixels.
 pub fn icon(id: &str, px: i32) -> Option<Pixels> {
     if let Some(app) = id.strip_prefix(STEAM) {

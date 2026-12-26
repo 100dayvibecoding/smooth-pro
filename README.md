@@ -1,21 +1,38 @@
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
-<h1 align="center">Smooth</h1>
+<h1 align="center">Smooth Pro</h1>
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
 
 ![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
 
-Smooth takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one native program
+Smooth Pro takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one native program
 written in Rust, drawn by the compositor that Windows itself uses. No browser engine, no background service, no account.
 
 > **State: 0.5, early.** It runs, and it is careful with your taskbar, but it is young, so expect
 > rough edges. `smooth --try` starts it next to the normal taskbar and changes nothing.
 
+## Smooth Pro / Smooth Pro (English first)
+
+Smooth Pro is a community modification of [Smooth by fursonek](https://github.com/fursonek/smooth). It keeps the original project’s native Windows shell approach and extends it with additional Taskbar layout, Home, appearance, widget, tray, browser-profile, folder, preset, context-rule and MSI installation controls.
+
+**Author and maintainer:** 100dayvibecoding
+**TikTok:** [@100dayvibecoding](https://www.tiktok.com/@100dayvibecoding)
+**Upstream source:** [github.com/fursonek/smooth](https://github.com/fursonek/smooth)
+**Modified project:** Smooth Pro, released under the applicable terms of the upstream GPL-3.0 project.
+
+### Tiếng Việt
+
+Smooth Pro là bản mod cộng đồng dựa trên [Smooth của fursonek](https://github.com/fursonek/smooth). Dự án giữ hướng tiếp cận native Windows của bản gốc và mở rộng các tùy chọn Taskbar, Home, appearance, widget, system tray, profile trình duyệt, folder icon, preset, context rule và cài đặt MSI.
+
+**Tác giả và maintainer:** 100dayvibecoding
+**Kênh TikTok:** [@100dayvibecoding](https://www.tiktok.com/@100dayvibecoding)
+**Nguồn upstream:** [github.com/fursonek/smooth](https://github.com/fursonek/smooth)
+**Tên dự án hiện tại:** Smooth Pro.
 ## What it does
 
 **The bar** has one island per thing: apps, date and weather, memory, processor, disks, network, AI plan limits, GitHub
 activity, screen time, wallpaper. Drag islands and apps to reorder them. Icons grow under the pointer, windows show live
 previews that can be dragged to where the window should go, a program that wants you turns amber. It appears on every
-screen, at the bottom or at the top, and always in the middle, whatever is on it. It can hide by itself, always or only
+screen, at the bottom or at the top, with the system tray on the right. It can hide by itself, always or only
 while a window reaches it: touch the edge of the screen and it comes out from under the pointer, spreading to both
 sides.
 
@@ -57,11 +74,12 @@ this pace. The numbers come from what other programs keep on your computer: [T3 
 permission, and a click opens that thread. Off until you switch it on under *Notifications*.
 
 **Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app, brightness (external monitors too), power
-mode, colour picker, night light, and the icons other programs keep in the notification area.
+mode, colour picker and night light. Click the network, volume or battery icon to open it. Right-click an icon for its
+own menu. Scroll over the status area to change the volume or middle-click the speaker to toggle mute.
 
 ![Light theme: weather, home panel and Start](docs/images/light.jpg)
 
-Colours follow the wallpaper. There is a dark and a light theme, English and Polish, keyboard control everywhere, names
+Colours follow the wallpaper. There are dark and light themes, English, Polish and Vietnamese, keyboard control everywhere, names
 and values for screen readers, and no movement when Windows is told to show no animations.
 
 | Keys | |
@@ -69,24 +87,43 @@ and values for screen readers, and no movement when Windows is told to show no a
 | <kbd>Win</kbd> | Start and search |
 | <kbd>Win</kbd>+<kbd>1</kbd>…<kbd>9</kbd> | that app on the bar; with <kbd>Shift</kbd> a new window |
 | <kbd>Win</kbd>+<kbd>A</kbd> | quick settings |
-| <kbd>Win</kbd>+<kbd>B</kbd> | focus the first notification-area icon in quick settings. Use the arrows to choose one and <kbd>Shift</kbd>+<kbd>F10</kbd> or the Menu key to open its menu |
+| <kbd>Win</kbd>+<kbd>B</kbd> | focus background apps. Use arrows to choose an icon, <kbd>Enter</kbd> to activate it, <kbd>Shift</kbd>+<kbd>F10</kbd> for its menu and <kbd>Esc</kbd> to close |
+| <kbd>Win</kbd>+<kbd>N</kbd> | calendar, agenda and notifications |
+| <kbd>Win</kbd>+<kbd>Space</kbd> | switch keyboard layouts in Windows |
 | <kbd>Win</kbd>+<kbd>V</kbd> | what you copied; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> copies it without pasting, <kbd>Ctrl</kbd>+<kbd>P</kbd> keeps it, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> shows only pictures, texts or files |
 | <kbd>Alt</kbd>+<kbd>Tab</kbd> | windows |
-| middle click on an app | new window by default. Turn on *Settings → Bar → Apps → Middle-click to close an app* to close all its windows instead |
+| middle click on an app | new window by default. Turn on *Settings → Taskbar → Apps → Middle-click to close an app* to close all its windows instead |
 | drag a window's preview | move the window there, also to another screen; <kbd>Esc</kbd> puts it back |
 | right click | menu; <kbd>Shift</kbd>+right click on a notification-area icon to pin it, unpin it or end its program |
 
 Each of these can be handed back to Windows in the settings.
 
-Turn on *Settings → Bar → Floating panels* to open Start, search, quick settings and other panels above the bar without moving its icons.
+**Arrange the taskbar.** Right-click CPU or Disk and choose *Taskbar layout*, or search for `taskbar` in Start.
+Align the row to the left, centre or right.
+*Whole row* centres everything together. *Start + apps* centres the app buttons when space permits.
+If one side runs out of room, use *Balance sides* to move the app group between tiles while keeping the other tiles in order.
+Choose *Right edge* to keep the system tray and clock on the right.
+
+Drag a tile on the bar, or use *Move left* and *Move right* in its menu. In *Settings → Taskbar*, drag a row, select
+a row and then its destination, or use the arrows. Press <kbd>Esc</kbd> to cancel. The same page lets you lock dragging
+on the bar, adjust spacing, switch to compact readings and bring back hidden widgets.
+
+To use Vietnamese, select *Settings → General → Language → Tiếng Việt*.
+
+Turn on *Settings → Taskbar → Floating panels* to open Start, search, quick settings and other panels above the bar without moving its icons.
 If the bar is at the top, panels open below it. Turn the switch off to let the islands expand again.
 
-To show the bar on the main monitor alone, turn off *Settings → Bar → On every screen*. With a bar on every screen, *Open apps* below it chooses
+To show the bar on the main monitor alone, turn off *Settings → Taskbar → On every screen*. With a bar on every screen, *Open apps* below it chooses
 whether each shows all open apps or only those with a window on that screen.
 
-To keep a notification-area icon on the bar, open quick settings and choose *Pin icons* beside *In the background*.
-You can also use *Settings → Bar → Tray icons*. Pinned icons appear together while their apps are running.
-Drag the group to move it. When space runs out, select the count to see the rest in quick settings.
+**System tray.** Click the arrow to see hidden icons. Drag icons between this panel and the bar to pin or unpin them.
+Drag within either area to change their order. On narrow monitors extra pins move into the panel until there is room again.
+*Settings → System tray* controls the position, grid size, status buttons, privacy indicators and clock.
+The language indicator follows the focused window. Select it to pick a keyboard layout. During initial setup Smooth
+pins a running EVKey or UniKey switch if the tray has no pins yet.
+
+Click the clock or bell to see the month, agenda and notifications. The moon button quiets Smooth alerts.
+Right-click the clock for the Windows notification centre. Select the far right corner to show or restore the desktop.
 
 ## Your taskbar always comes back
 
@@ -100,25 +137,26 @@ Replacing a part of the system is only acceptable if it can never leave you with
 
 ## Getting it
 
-Download `smooth.exe` from the [latest release](https://github.com/fursonek/smooth/releases/latest). It is one file:
+Run the `Smooth-Pro-<version>-x64.msi` installer on Windows 11 x64. It installs for the current user in
+`%LOCALAPPDATA%\Programs\Smooth Pro`. Open **Smooth Pro** from Start. The package is unsigned and Windows may show
+a warning on first use.
 
+To build the installer locally, use [Rust](https://rustup.rs) with the x64 MSVC toolchain, the Visual Studio C++ build
+tools and the .NET 10 SDK. In PowerShell at the repository root run
+
+```powershell
+.\build-msi.ps1
 ```
-smooth.exe --try        beside the Windows taskbar, no keys taken
-smooth.exe              the real thing
-smooth.exe --install    copies it to your programs, with a shortcut
+
+The script restores the WiX SDK, builds the release binary, checks its version and writes the MSI to `out\`.
+To try the installed program beside the Windows taskbar, run the following in PowerShell.
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\Smooth Pro\smooth.exe" --try
 ```
 
-The file is not signed, so Windows may warn about it the first time. To build it yourself, get [Rust](https://rustup.rs) and the
-Visual Studio C++ build tools, and run `cargo build --release`; the program is then in `target\release`.
-
-`--quit` ends it, and `--uninstall` (or *Installed apps* in Windows) removes it. Settings, to-dos and the rest live in
-`%LOCALAPPDATA%\Smooth`; `config.toml` can be edited by hand.
-
-Needs Windows 11 on x64. So far it has run on one build of Windows, 26300.
-
-**Updates** come from inside. When there is a new version, the pill says so; a click shows what is new, and *Update now* brings
-it. Smooth is back within a second or two, with a running timer still running. If the new version does not start, the old one takes its place
-again. Nothing is installed without that click, and *Settings → About* has a switch to stop looking.
+Quit Smooth from its bar menu before installing a newer MSI. Use *Settings → Apps → Installed apps → Smooth Pro*
+to remove it. Settings, to-dos and events live in `%LOCALAPPDATA%\Smooth` and survive upgrades and removal.
 
 ## What it costs
 
@@ -138,13 +176,13 @@ time at rest comes from reading the load for the islands every two seconds, and 
 
 ## Privacy
 
-There is no telemetry and no account. One thing is on from the start, and can be switched off under *Settings → About*: a few times a
-day Smooth asks GitHub whether there is a new version. GitHub sees what it sees of every visitor, an address and the name of the program. Everything
-else talks to the network only once you switch it on:
+There is no telemetry and no account. The MSI build uses Windows Installer for upgrades. Standalone builds can check GitHub
+for new versions a few times a day. Turn that off under *Settings → About*. GitHub receives an address and the name of the
+program. Other network features depend on what you enable.
 
 | | |
 |---|---|
-| New versions | nothing about you or your computer, to [GitHub](https://github.com/fursonek/smooth/releases) |
+| New versions | nothing about you or your computer, to [GitHub](https://github.com/100dayvibecoding/smooth-pro/releases) |
 | Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |

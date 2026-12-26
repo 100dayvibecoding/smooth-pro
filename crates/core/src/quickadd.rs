@@ -1,4 +1,4 @@
-//! "Dentist tomorrow 3pm" / "Dentysta jutro 15:30" → a title, a day and maybe a time.
+//! "Dentist tomorrow 3pm" / "Dentysta jutro 15:30" / "Khám răng ngày mai 15:30" → a title, a day and maybe a time.
 use crate::date::Date;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -19,6 +19,31 @@ const DAYS: [&[&str]; 7] = [
     &["sunday", "sun", "niedziela", "niedzielę", "niedziele", "nd"],
 ];
 
+fn next_weekday(today: Date, weekday: usize) -> Date {
+    let ahead = (weekday as i64 - today.weekday() as i64).rem_euclid(7);
+    today.add(if ahead == 0 { 7 } else { ahead })
+}
+
+/// Vietnamese dates take two words. Read them before "thu" can match Thursday
+/// and leave names like Mai on their own in the title.
+fn vietnamese_day(first: &str, second: &str, today: Date) -> Option<Date> {
+    let second = second.trim_matches([',', ';']).to_lowercase();
+    let weekday = match (first, second.as_str()) {
+        ("hôm" | "hom", "nay") => return Some(today),
+        ("ngày" | "ngay", "mai") => return Some(today.add(1)),
+        ("ngày" | "ngay", "kia") => return Some(today.add(2)),
+        ("thứ" | "thu", "hai" | "2") => 0,
+        ("thứ" | "thu", "ba" | "3") => 1,
+        ("thứ" | "thu", "tư" | "tu" | "4") => 2,
+        ("thứ" | "thu", "năm" | "nam" | "5") => 3,
+        ("thứ" | "thu", "sáu" | "sau" | "6") => 4,
+        ("thứ" | "thu", "bảy" | "bay" | "7") => 5,
+        ("chủ" | "chu", "nhật" | "nhat") => 6,
+        _ => return None,
+    };
+    Some(next_weekday(today, weekday))
+}
+
 fn time(tok: &str) -> Option<i64> {
     let t = tok.to_lowercase();
     let (body, pm) = if let Some(b) = t.strip_suffix("pm") {
@@ -28,7 +53,8 @@ fn time(tok: &str) -> Option<i64> {
     } else {
         (t, None)
     };
-    let (h, m) = match body.split_once([':', '.']) {
+    let (h, m) = match body.split_once([':', '.', 'h']) {
+        Some((h, "")) if pm.is_none() && body.ends_with('h') => (h.parse().ok()?, 0),
         Some((h, m)) if m.len() == 2 => (h.parse::<i64>().ok()?, m.parse::<i64>().ok()?),
         Some(_) => return None,
         None if pm.is_some() => (body.parse().ok()?, 0),
@@ -39,7 +65,7 @@ fn time(tok: &str) -> Option<i64> {
         Some(_) => return None,
         None => h,
     };
-    ((0..24).contains(&h) && (0..60).contains(&m)).then_some(h * 60 + m)
+    ((0..24).contains(&h) && (0..60).contains(&m)).then(|| h * 60 + m)
 }
 
 pub fn parse(text: &str, today: Date) -> Option<Entry> {
@@ -73,10 +99,13 @@ pub fn parse(text: &str, today: Date) -> Option<Entry> {
                 "today" | "dzisiaj" | "dziś" | "dzis" => Some(today),
                 "tomorrow" | "jutro" => Some(today.add(1)),
                 "pojutrze" => Some(today.add(2)),
-                _ => DAYS.iter().position(|n| n.contains(&low.as_str())).map(|wd| {
-                    let ahead = (wd as i64 - today.weekday() as i64).rem_euclid(7);
-                    today.add(if ahead == 0 { 7 } else { ahead })
-                }),
+                _ => {
+                    let pair = toks.get(i).and_then(|next| vietnamese_day(&low, next, today));
+                    if pair.is_some() {
+                        i += 1;
+                    }
+                    pair.or_else(|| DAYS.iter().position(|n| n.contains(&low.as_str())).map(|wd| next_weekday(today, wd)))
+                }
             };
             if let Some(d) = hit {
                 day = d;
@@ -91,7 +120,7 @@ pub fn parse(text: &str, today: Date) -> Option<Entry> {
 }
 
 fn drop_joiner(words: &mut Vec<&str>) {
-    if words.last().is_some_and(|w| ["at", "on", "o", "w", "we", "na", "@"].contains(&w.to_lowercase().as_str())) {
+    if words.last().is_some_and(|w| ["at", "on", "o", "w", "we", "na", "lúc", "luc", "vào", "vao", "@"].contains(&w.to_lowercase().as_str())) {
         words.pop();
     }
 }
@@ -113,9 +142,9 @@ pub fn duration(text: &str) -> Option<i64> {
             return Some(());
         }
         let k = match unit.as_str() {
-            "h" | "hr" | "hour" | "hours" | "godz" | "g" => 3600,
-            "m" | "min" | "mins" | "minutes" | "minut" => 60,
-            "s" | "sec" | "secs" | "sek" => 1,
+            "h" | "hr" | "hour" | "hours" | "godz" | "g" | "giờ" | "gio" | "tiếng" | "tieng" => 3600,
+            "m" | "min" | "mins" | "minutes" | "minut" | "phút" | "phut" => 60,
+            "s" | "sec" | "secs" | "sek" | "giây" | "giay" => 1,
             _ => return None,
         };
         let secs = (num.replace(',', ".").parse::<f64>().ok()? * k as f64).round();
@@ -159,10 +188,27 @@ mod tests {
         assert_eq!(p("Obiad w czwartek 12.00"), Some(("Obiad".into(), t.add(7), Some(720))));
         assert_eq!(p("Buy 2 tickets"), Some(("Buy 2 tickets".into(), t, None)));
         assert_eq!(p("15:00"), None);
+        assert_eq!(time("9223372036854775807h"), None);
+        assert_eq!(time("9223372036854775807:30"), None);
         assert_eq!(p("  "), None);
     }
     #[test]
+    fn vietnamese_calendar_entries() {
+        let today = Date::new(2026, 12, 24);
+        for (text, title, days, minutes) in [
+            ("Hôm nay, ăn trưa 13:00", "ăn trưa", 0, Some(780)),
+            ("Gặp Mai ngày mai lúc 9h30", "Gặp Mai", 1, Some(570)),
+            ("Hop thu 2 luc 08:00", "Hop", 4, Some(480)),
+            ("Gọi về nhà 20h", "Gọi về nhà", 0, Some(1200)),
+            ("Đi chợ vào chủ nhật", "Đi chợ", 3, None),
+        ] {
+            assert_eq!(parse(text, today), Some(Entry { title: title.into(), day: today.add(days), minutes }));
+        }
+    }
+    #[test]
     fn durations() {
+        assert_eq!(duration("1 giờ 5 phút 3 giây"), Some(3903));
+        assert_eq!(duration("25 phut"), Some(1500));
         for (s, v) in [
             ("25", 1500),
             ("10m", 600),

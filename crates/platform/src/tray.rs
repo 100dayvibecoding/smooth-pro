@@ -1,5 +1,7 @@
 //! Notification-area icons. Programs send them to whatever window is called `Shell_TrayWnd`;
 //! this one stands in front of Explorer's, keeps a copy, and passes every message on.
+mod native;
+
 use crate::image::{self, Pixels};
 use crate::util::{hwnd, id, text};
 use crate::Post;
@@ -30,6 +32,12 @@ pub struct Icon {
 impl Icon {
     pub fn available(&self) -> bool {
         !self.hidden && !self.of_windows() && self.image.is_some()
+    }
+
+    /// Third-party Vietnamese typing tools expose their own V/E switch in the tray.
+    pub fn input_switch(&self) -> bool {
+        let Some(key) = self.pin_key.strip_prefix("app:") else { return false };
+        matches!(key.split(':').next(), Some("evkey" | "evkey32" | "evkey64" | "unikey" | "unikeynt"))
     }
 
     /// Volume, network, battery and notifications, which Windows itself puts there.
@@ -120,8 +128,9 @@ fn apply(list: &mut Vec<Icon>, r: &Request, image: impl Fn(isize) -> Option<Pixe
             true
         }),
         SETVERSION => at.map(|i| {
+            let changed = list[i].version != r.version;
             list[i].version = r.version;
-            false
+            changed
         }),
         ADD | MODIFY => {
             if r.what == MODIFY && at.is_none() {
@@ -161,8 +170,38 @@ fn apply(list: &mut Vec<Icon>, r: &Request, image: impl Fn(isize) -> Option<Pixe
 }
 
 struct Host {
+    explorer: Option<HWND>,
     icons: Vec<Icon>,
+    native: native::Snapshot,
+    scan: Option<std::sync::mpsc::Receiver<Result<native::Snapshot>>>,
+    last_scan: Option<std::time::Instant>,
     post: Post<Event>,
+}
+impl Host {
+    fn snapshot(&self) -> Vec<Icon> {
+        self.native.merge(&self.icons)
+    }
+
+    fn refresh(&mut self, window: HWND) {
+        // Keep Explorer calls off the message thread and coalesce repeats while a flyout opens.
+        let interval = if self.scan.is_some() { 60 } else { 2 };
+        if self.last_scan.is_some_and(|t| t.elapsed().as_secs() < interval) {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.scan = Some(rx);
+        self.last_scan = Some(std::time::Instant::now());
+        let known = self.icons.clone();
+        let receiver = id(window);
+        crate::util::thread("tray-buttons", move || {
+            let result = native::snapshot(&known);
+            if tx.send(result).is_ok() {
+                unsafe {
+                    let _ = PostMessageW(Some(hwnd(receiver)), SNAPSHOT, WPARAM(0), LPARAM(0));
+                }
+            }
+        });
+    }
 }
 thread_local!(static HOST: RefCell<Option<Host>> = const { RefCell::new(None) });
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
@@ -181,10 +220,10 @@ fn forward(m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
 
 /// Programs look on the first taskbar for the window that keeps the list of tasks. Without it `ITaskbarList` refuses to
 /// work at all, which some programs do not survive. Explorer still has one, and a new one whenever it starts again.
-unsafe fn lend_tasks(h: HWND) {
+unsafe fn lend_tasks(h: HWND, taskbar: Option<HWND>) {
     const NAME: PCWSTR = w!("TaskbandHWND");
     unsafe {
-        let real = explorer().map(|e| GetPropW(e, NAME)).unwrap_or_default();
+        let real = taskbar.map(|e| GetPropW(e, NAME)).unwrap_or_default();
         if real == GetPropW(h, NAME) {
             return;
         }
@@ -192,7 +231,24 @@ unsafe fn lend_tasks(h: HWND) {
     }
 }
 
+fn request_icons() {
+    unsafe {
+        let _ = SendNotifyMessageW(HWND_BROADCAST, RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0));
+    }
+}
+
 const RAISE: usize = 1;
+const REFRESH: u32 = WM_APP + 401;
+const SNAPSHOT: u32 = WM_APP + 402;
+
+pub fn refresh() {
+    let handle = WINDOW.load(Relaxed);
+    if handle != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(hwnd(handle)), REFRESH, WPARAM(0), LPARAM(0));
+        }
+    }
+}
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
@@ -213,7 +269,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                         Some(changed) => {
                             ok = LRESULT(1);
                             if changed {
-                                events.push((host.post.clone(), Event::Icons(host.icons.clone())));
+                                events.push((host.post.clone(), Event::Icons(host.snapshot())));
                             }
                         }
                         None => ok = LRESULT(0),
@@ -227,20 +283,61 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 }
                 ok
             }
+            REFRESH => {
+                HOST.with_borrow_mut(|host| {
+                    if let Some(host) = host {
+                        host.refresh(h);
+                    }
+                });
+                LRESULT(0)
+            }
+            SNAPSHOT => {
+                let update = HOST.with_borrow_mut(|host| {
+                    let host = host.as_mut()?;
+                    let result = host.scan.as_ref()?.try_recv().ok()?;
+                    host.scan = None;
+                    let native = result.ok()?;
+                    if native == host.native {
+                        return None;
+                    }
+                    host.native = native;
+                    Some((host.post.clone(), host.snapshot()))
+                });
+                if let Some((post, icons)) = update {
+                    post(Event::Icons(icons));
+                }
+                LRESULT(0)
+            }
             WM_TIMER => {
-                lend_tasks(h);
+                let taskbar = explorer();
+                lend_tasks(h, taskbar);
                 // Explorer raises its own window now and then; whoever is in front gets the icons.
                 if FindWindowW(w!("Shell_TrayWnd"), None).is_ok_and(|f| f != h) {
                     let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 }
+                let mut restarted = false;
                 let dead = HOST.with_borrow_mut(|host| {
                     let host = host.as_mut()?;
+                    restarted = taskbar.is_some() && host.explorer != taskbar;
+                    if host.explorer != taskbar {
+                        host.last_scan = None;
+                        host.scan = None;
+                        host.native = native::Snapshot::default();
+                        host.explorer = taskbar;
+                    }
                     let n = host.icons.len();
                     host.icons.retain(|i| IsWindow(Some(hwnd(i.hwnd))).as_bool());
-                    (n != host.icons.len()).then(|| (host.post.clone(), host.icons.clone()))
+                    if taskbar.is_some() && host.last_scan.is_none_or(|t| t.elapsed().as_secs() >= 60) {
+                        host.refresh(h);
+                    }
+                    (restarted || n != host.icons.len()).then(|| (host.post.clone(), host.snapshot()))
                 });
                 if let Some((p, i)) = dead {
                     p(Event::Icons(i));
+                }
+                // Explorer can receive the original registrations before our host is back on top.
+                if restarted {
+                    request_icons();
                 }
                 LRESULT(0)
             }
@@ -269,17 +366,18 @@ pub fn start(post: Post<Event>) {
         let Ok(hi) = GetModuleHandleW(None) else { return };
         let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: w!("Shell_TrayWnd"), ..Default::default() };
         RegisterClassW(&wc);
-        HOST.set(Some(Host { icons: vec![], post }));
+        let taskbar = explorer();
+        HOST.set(Some(Host { explorer: taskbar, icons: vec![], native: native::Snapshot::default(), scan: None, last_scan: None, post }));
         let Ok(h) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Shell_TrayWnd"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None) else { return };
         // Programs look for the notification area inside.
         let _ = CreateWindowExW(Default::default(), w!("Static"), None, WS_CHILD, 0, 0, 0, 0, Some(h), None, Some(hi.into()), None);
         // Programs running as administrator are allowed to talk to us, and so are the ones below.
         let _ = ChangeWindowMessageFilterEx(h, WM_COPYDATA, MSGFLT_ALLOW, None);
-        lend_tasks(h);
+        lend_tasks(h, taskbar);
         let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         WINDOW.store(id(h), Relaxed);
         SetTimer(Some(h), RAISE, 2000, None);
-        let _ = SendNotifyMessageW(HWND_BROADCAST, RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0));
+        request_icons();
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             DispatchMessageW(&m);
@@ -315,7 +413,17 @@ pub enum Click {
 /// Tell the icon's owner it was clicked at a point on screen.
 pub fn click(i: &Icon, c: Click, x: i32, y: i32) {
     unsafe {
-        if i.callback == 0 || !IsWindow(Some(hwnd(i.hwnd))).as_bool() {
+        if !IsWindow(Some(hwnd(i.hwnd))).as_bool() {
+            return;
+        }
+        if i.pin_key.starts_with("shell:") {
+            let name = i.tip.clone();
+            crate::util::thread("tray-action", move || {
+                let _ = native::activate(&name, c);
+            });
+            return;
+        }
+        if i.callback == 0 {
             return;
         }
         let mut pid = 0;
@@ -390,6 +498,18 @@ mod tests {
         assert_eq!(go(&mut l, wire(DELETE, 7, 0, "")), Some(true));
         assert!(l.is_empty());
     }
+    #[test]
+    fn callback_version_is_published_even_if_the_picture_stays_the_same() {
+        let mut icons = vec![];
+        let mut request = parse(&wire(ADD, 42, NIF_MESSAGE.0, "")).unwrap();
+        assert_eq!(apply(&mut icons, &request, |_| None), Some(true));
+        request.what = SETVERSION;
+        request.version = 4;
+        assert_eq!(apply(&mut icons, &request, |_| None), Some(true));
+        assert_eq!(icons[0].version, 4);
+        assert_eq!(apply(&mut icons, &request, |_| None), Some(false));
+    }
+
     /// As Proton VPN does it: the window comes with the icon and is left out afterwards.
     #[test]
     fn an_icon_named_by_guid_keeps_its_window() {

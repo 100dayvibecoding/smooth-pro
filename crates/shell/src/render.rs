@@ -6,7 +6,7 @@ use crate::{layout, views};
 use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::config::{Agents, Config, Island};
+use smooth_core::config::{Agents, Alignment, Config, Island, Lang};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 
-/// `what out.png [light] [pl] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
+/// `what out.png [light] [pl|vi] [align=left|center|right|apps] [pinned] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
 /// picture is used as it is, so that several views can be put back into one scene.
 pub fn run(args: &[String]) -> Result<()> {
     unsafe {
@@ -35,14 +35,67 @@ pub fn run(args: &[String]) -> Result<()> {
         let _queue = CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?;
         let has = |f: &str| args.iter().any(|a| a == f);
         let val = |f: &str| args.iter().find_map(|a| a.strip_prefix(f)?.strip_prefix('='));
-        smooth_core::i18n::set_polish(has("pl"));
+        let language = if has("vi") {
+            Lang::Vi
+        } else if has("pl") {
+            Lang::Pl
+        } else {
+            Lang::En
+        };
+        smooth_core::i18n::set_language(language);
         let gfx = Gfx::new()?;
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
+        st.cfg.general.language = language;
+        if let Some(preset) = val("preset") {
+            use smooth_core::preset::{BuiltIn, Parts};
+            let id = match preset {
+                "clear" => BuiltIn::Clear,
+                "day" => BuiltIn::Day,
+                "focus" => BuiltIn::Focus,
+                "classic" => BuiltIn::Classic,
+                _ => BuiltIn::Midnight,
+            };
+            id.make(&st.cfg).apply(&mut st.cfg, Parts::ALL);
+            st.pal = Palette::new(id != BuiltIn::Day, Color::parse(&st.cfg.look.accent).unwrap_or(st.accent), st.cfg.look.tint);
+        }
+        if has("wrapped") {
+            st.cfg.bar.geometry.wrap_widgets = true;
+            st.cfg.bar.geometry.width = 55;
+        }
+        if has("folders") {
+            for t in st.tasks.iter().skip(1).take(3) {
+                st.cfg.bar.grouping.folders.insert(t.id.clone(), "Work".into());
+            }
+        }
+        if has("joined") {
+            st.cfg.bar.geometry.shape = smooth_core::config::BarShape::Joined;
+        }
+        if has("dividers") {
+            st.cfg.bar.geometry.shape = smooth_core::config::BarShape::Divided;
+        }
+        if has("advanced") {
+            st.editor.advanced = true;
+        }
+        if has("presets") {
+            st.editor.tab = crate::editor::Tab::Presets;
+        }
+        if has("nohome") {
+            st.cfg.bar.home_tile.select(smooth_core::config::HomeMode::Hidden);
+        }
+        st.color_fields();
+        st.cfg.bar.alignment = match val("align") {
+            Some("left") => Alignment::Left,
+            Some("right") => Alignment::Right,
+            _ => Alignment::Center,
+        };
+        st.cfg.bar.center_apps = val("align") == Some("apps");
+        st.cfg.tray.align_right = has("pinned");
+        st.cfg.bar.compact_widgets = has("compact");
         let name = args.first().map_or("bar", |s| s.as_str());
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
-            let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && *a != "pl" && !a.contains('=')).collect();
+            let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| !matches!(a.as_str(), "light" | "pl" | "vi" | "pinned" | "compact") && !a.contains('=')).collect();
             // Sharp enough to be seen from up close.
             crate::icons::SIZE.store(256, std::sync::atomic::Ordering::Relaxed);
             let picture = |f: &str| val(f).and_then(|p| os::image::load(p, 512).ok()).map(|p| Bitmap::new(p.w, p.h, p.bgra));
@@ -83,6 +136,23 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        "taskbar" | "settings-bar" | "menu-disk" => {
+            st.cfg.bar.order = vec![Island::Pill, Island::Apps, Island::Disk, Island::Network, Island::Cpu, Island::Memory, Island::Ai, Island::Tray, Island::Status];
+            st.code = None;
+            st.track = None;
+            st.events.clear();
+            st.weather = None;
+            st.battery = None;
+            if name == "taskbar" {
+                demo_tray(st, false);
+                return Some(vec![]);
+            }
+            if name == "settings-bar" {
+                What::Settings(Page::Bar)
+            } else {
+                What::Menu(Menu::Tile(Island::Disk))
+            }
+        }
         "home" => What::Home,
         "month" => {
             st.month = true;
@@ -152,27 +222,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "carried" => What::Carried(61),
         "quick" => What::Quick(Quick::Main),
-        "tray-quick" | "tray-pins" | "tray-bar" => {
-            for (id, label) in [
-                ("Microsoft.Windows.Explorer", "Explorer"),
-                (r"C:\Windows\System32\notepad.exe", "Notepad"),
-                (r"C:\Windows\System32\Taskmgr.exe", "Task Manager"),
-                ("MSEdge", "Microsoft Edge"),
-                (r"C:\Windows\System32\SnippingTool.exe", "Snipping Tool"),
-                (r"C:\Windows\System32\mstsc.exe", "Remote Desktop"),
-            ] {
-                let Some(p) = crate::icons::load(id) else { continue };
-                let i = st.tray.len();
-                st.icons.borrow_mut().insert(format!("tray:{i}"), Some(Bitmap::new(p.w, p.h, p.bgra.clone())));
-                let mut icon = os::tray::Icon::default();
-                icon.tip = label.into();
-                icon.pin_key = id.into();
-                icon.image = Some(Arc::new(p));
-                st.tray.push(icon);
-                if matches!(i, 0 | 2 | 3) {
-                    st.cfg.bar.toggle_tray_pin(id);
-                }
-            }
+        "calendar" => What::Calendar,
+        "keyboard" => What::Keyboard,
+        "tray-overflow" | "tray-quick" | "tray-pins" | "tray-bar" | "tray-open" => {
+            demo_tray(st, !matches!(name, "tray-open" | "tray-overflow"));
             match name {
                 "tray-bar" => {
                     st.cfg.bar.order.retain(|i| !matches!(i, Island::Wallpaper | Island::Github | Island::Ai));
@@ -180,6 +233,8 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     st.code = None;
                     return Some(vec![]);
                 }
+                "tray-open" => return Some(vec![What::Island(Island::Tray), What::Overflow]),
+                "tray-overflow" => What::Overflow,
                 "tray-quick" => What::Quick(Quick::Main),
                 _ => What::Quick(Quick::Tray),
             }
@@ -304,7 +359,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
             }
             _ => {}
         }
-        let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+        let mut ctx = Ctx { wrapped: 0, extra: 0, apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
         let whole = list.is_empty();
         let parts: Vec<(What, Rect)> = if whole {
             layout::islands(&st, sh, &mut ctx, None).into_iter().map(|(i, r)| (What::Island(i), r)).collect()
@@ -349,7 +404,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
                 sprites.push(serde_json::json!({ "key": s.key, "at": four(s.r), "file": name }));
             }
             let view = serde_json::json!({
-                "file": file(""), "at": four(r), "radius": views::radius(&what, r.h), "sprites": sprites,
+                "file": file(""), "at": four(r), "radius": views::radius(&st,ctx.monitor,&what, r.h), "sprites": sprites,
                 "ring": out.ring.map(|(r, q)| serde_json::json!([r.x, r.y, r.w, r.h, q])),
                 "wave": out.wave.map(|(r, c)| serde_json::json!({ "at": four(r), "colour": hex(c) })),
                 "caret": out.caret.map(four),
@@ -385,17 +440,23 @@ fn agent(title: &str, phase: Phase) -> Agent {
     Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase }
 }
 
-fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
+fn glass(p: &mut Painter, st: &State, r: Rect, w: &What) {
+    let radius = views::radius(st, 1, w, r.h);
+    let pal = st.palette(w, 1);
+    let f = st.finish(w.scope(), 1);
+    let shadow = f.shadow.unwrap_or(if pal.dark { 100 } else { 55 }) as f32 / 100.0;
     for i in (1..=14).rev() {
-        let g = i as f32 * 1.6;
-        p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(if st.pal.dark { 0.018 } else { 0.007 }));
+        let g = i as f32 * f.reach.unwrap_or(34) as f32 / 21.0;
+        p.fill(rect(r.x - g, r.y - g + f.offset.unwrap_or(5) as f32, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(0.018 * shadow));
     }
-    p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
-    p.stroke(r, radius, 1.0, st.pal.rim);
+    p.fill_gradient(r, radius, &[(0.0, pal.tint.0), (1.0, pal.tint.1)], false);
+    if f.border != Some(0) {
+        p.stroke(r, radius, f.border.unwrap_or(1) as f32, pal.rim);
+    }
 }
 
 /// One view the way the compositor would show it.
-pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
+fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, expanded: bool) -> Out {
     let mut out = Out::default();
     p.inner(r, |p| {
         let mut ui = Ui::new(p, st, ctx);
@@ -404,8 +465,11 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         if let Some((r, q)) = out.ring {
             p.stroke(r, q, 2.0, st.pal.accent);
         }
-        for s in &out.sprites {
-            draw_sprite(p, &st.pal, &s.draw, s.r);
+        for s in &mut out.sprites {
+            if let Drawn::Chevron(up) = &mut s.draw {
+                *up ^= expanded;
+            }
+            draw_sprite(p, &st.palette(w, ctx.monitor), &s.draw, s.r);
         }
         if let Some((r, c)) = out.wave {
             for i in 0..5 {
@@ -442,8 +506,31 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
 }
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
-    let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+    let mut ctx = Ctx { wrapped: 0, extra: 0, apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+    let opened = matches!(list, [What::Island(Island::Tray), What::Overflow]);
     let (w, h) = match list.first() {
+        _ if opened => {
+            let bar = layout::islands(st, sh, &mut ctx, None);
+            let tray = bar.iter().find(|(i, _)| *i == Island::Tray).map(|(_, r)| *r).unwrap_or_default();
+            let panel = layout::popover(st, ctx, rect(tray.x + 5.0, tray.y, 32.0, tray.h), views::size(st, sh, ctx, &What::Overflow));
+            let left = tray.x.min(panel.x) - 32.0;
+            let top = panel.y - 32.0;
+            let w = ((ctx.w - left) * scale).ceil() as u32;
+            let h = ((ctx.h - top) * scale).ceil() as u32;
+            let bgra = gfx.offscreen(w, h, scale, |p| {
+                p.fill_gradient(p.area(), 0.0, &[(0.0, rgb(0x283347)), (1.0, rgb(0x15171e))], true);
+                for (i, r) in bar.into_iter().filter(|(i, _)| matches!(i, Island::Tray | Island::Status)) {
+                    let r = r.offset(-left, -top);
+                    let what = What::Island(i);
+                    glass(p, st, r, &what);
+                    view(p, st, ctx, &what, r, true);
+                }
+                let panel = panel.offset(-left, -top);
+                glass(p, st, panel, &What::Overflow);
+                view(p, st, ctx, &What::Overflow, panel, false);
+            })?;
+            return Ok((w, h, bgra));
+        }
         None => (1920.0, 130.0),
         Some(x) => {
             let s = views::size(st, sh, ctx, x);
@@ -459,35 +546,79 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
         match list.first() {
             None => {
                 let all = layout::islands(st, sh, &mut ctx, None);
+                let joined = st.cfg.bar.geometry.shape != smooth_core::config::BarShape::Islands;
+                if joined && !all.is_empty() {
+                    let (r, lines) = layout::rail(st, ctx, &all);
+                    let r = r.offset(0.0, h - ctx.h);
+                    glass(p, st, r, &What::Island(Island::Apps));
+                    for x in lines {
+                        p.fill(rect(x, r.y + 8.0, 1.0, r.h - 16.0), 0.0, st.pal.text.alpha(0.22));
+                    }
+                }
                 for (i, r) in all {
                     let r = r.offset(0.0, h - ctx.h);
                     let what = What::Island(i);
-                    glass(p, st, r, views::radius(&what, r.h));
-                    view(p, st, ctx, &what, r);
+                    if !joined || st.cfg.look.surfaces.tiles.contains_key(&i) {
+                        glass(p, st, r, &what);
+                    }
+                    view(p, st, ctx, &what, r, false);
                 }
             }
             Some(x) => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
-                glass(p, st, r, views::radius(x, r.h));
-                view(p, st, ctx, x, r);
+                glass(p, st, r, x);
+                view(p, st, ctx, x, r, false);
             }
         }
     })?;
     Ok((pw, ph, px))
 }
 
+fn demo_tray(st: &mut State, multiple_pins: bool) {
+    for (id, label) in [
+        ("Microsoft.Windows.Explorer", "Explorer"),
+        (r"C:\Windows\System32\notepad.exe", "Notepad"),
+        (r"C:\Windows\System32\Taskmgr.exe", "Task Manager"),
+        ("MSEdge", "Microsoft Edge"),
+        (r"C:\Windows\System32\SnippingTool.exe", "Snipping Tool"),
+        (r"C:\Windows\System32\mstsc.exe", "Remote Desktop"),
+        (r"C:\Windows\System32\cmd.exe", "Command Prompt"),
+        (r"C:\Windows\System32\control.exe", "Control Panel"),
+        (r"C:\Windows\System32\charmap.exe", "Character Map"),
+        (r"C:\Windows\System32\mmc.exe", "Microsoft Management Console"),
+        (r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", "PowerShell"),
+        (r"C:\Windows\System32\mspaint.exe", "Paint"),
+    ] {
+        let Some(p) = crate::icons::load(id) else { continue };
+        let i = st.tray.len();
+        st.icons.borrow_mut().insert(format!("tray:{i}"), Some(Bitmap::new(p.w, p.h, p.bgra.clone())));
+        let mut icon = os::tray::Icon::default();
+        icon.tip = label.into();
+        icon.pin_key = id.into();
+        icon.image = Some(Arc::new(p));
+        st.tray.push(icon);
+        if i == 0 || multiple_pins && matches!(i, 2 | 3) {
+            st.cfg.bar.toggle_tray_pin(id);
+        }
+    }
+}
+
 /// A made-up day, so that every view has something to show.
 fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
-    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk];
+    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Pill, Island::Apps, Island::Ai, Island::Disk, Island::Status];
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];
-    let mut st = State::new(cfg, os::util::SystemLook { dark, transparency: true, animations: true, h24: true, polish: false, accent: None });
+    let mut st = State::new(cfg, os::util::SystemLook { dark, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None });
     let day = Date::new(2026, 5, 14);
     (st.now, st.day) = (day.at(16 * 60 + 29), day);
     st.user = "Ada Nowak".into();
+    st.keyboards.layouts = vec![
+        os::keyboard::Layout { code: "ENG".into(), region: "US".into(), language: "English (United States)".into(), name: "US".into(), ..Default::default() },
+        os::keyboard::Layout { code: "VIE".into(), region: "VN".into(), language: "Tiếng Việt".into(), name: "Vietnamese Telex".into(), ..Default::default() },
+    ];
     let picture = match wall {
         Some(f) => os::image::load(f, if accent.is_some() { 4096 } else { 480 }).ok(),
         None => None,

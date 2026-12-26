@@ -17,6 +17,8 @@ pub enum Key {
     App(usize, bool),
     Quick,
     Tray,
+    Calendar,
+    LayoutChanged,
     Search,
     /// Win+V: what was copied.
     Clips,
@@ -196,6 +198,7 @@ impl Machine {
                     0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
                     0x41 if !self.shift => Some(Key::Quick),
                     0x42 if !self.shift => Some(Key::Tray),
+                    0x4E if !self.shift => Some(Key::Calendar),
                     // Win+Shift+S is a screenshot and stays with Windows.
                     0x53 | 0x51 if !self.shift => Some(Key::Search),
                     _ => None,
@@ -229,6 +232,13 @@ fn mask_key() {
 fn press(v: VIRTUAL_KEY, up: bool) -> INPUT {
     INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: v, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, dwExtraInfo: OURS, ..Default::default() } } }
 }
+/// Open the Windows notification centre from the clock's context menu.
+pub fn notifications() {
+    unsafe {
+        SendInput(&[press(VK_LWIN, false), press(VK_N, false), press(VK_N, true), press(VK_LWIN, true)], size_of::<INPUT>() as i32);
+    }
+}
+
 /// Press Ctrl+V for the user.
 pub fn paste() {
     unsafe {
@@ -252,6 +262,18 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     let v = VIRTUAL_KEY(k.vkCode as u16);
                     if v == VK_SNAPSHOT || down && v == VK_S && held(VK_SHIFT) && (held(VK_LWIN) || held(VK_RWIN)) {
                         SNIP.store(GetTickCount64(), Relaxed);
+                    }
+                    let switch_language = match v {
+                        VK_SPACE => m.win,
+                        VK_LWIN | VK_RWIN => m.down[VK_SPACE.0 as usize],
+                        VK_LMENU | VK_RMENU | VK_LCONTROL | VK_RCONTROL => m.shift,
+                        VK_LSHIFT | VK_RSHIFT => m.alt || held(VK_CONTROL),
+                        _ => false,
+                    };
+                    if !down && switch_language {
+                        if let Some(p) = post.as_ref() {
+                            p(Key::LayoutChanged);
+                        }
                     }
                     m.agree(k.vkCode as u16, Held { win: held(VK_LWIN) || held(VK_RWIN), alt: held(VK_MENU), shift: held(VK_SHIFT), ctrl: held(VK_CONTROL) });
                     if on.switching && !m.alt && !held(VK_MENU) {
@@ -345,6 +367,21 @@ mod tests {
             assert!(run(&mut Machine::default(), &ALL, keys).iter().all(|v| *v == Verdict::default()));
         }
     }
+    #[test]
+    fn tray_shortcuts_open_once_and_leave_the_language_switcher_to_windows() {
+        for (vk, key) in [(VK_B, Key::Tray), (VK_N, Key::Calendar)] {
+            let sequence = [(LWIN, true), (vk.0, true), (vk.0, true), (vk.0, false), (LWIN, false)];
+            let v = run(&mut Machine::default(), &ALL, &sequence);
+            assert_eq!(v[1].key, Some(key));
+            assert!(v[1..4].iter().all(|v| v.swallow));
+            assert!(v[2..].iter().all(|v| v.key.is_none()));
+            let disabled = On { win: false, ..ALL };
+            assert!(run(&mut Machine::default(), &disabled, &sequence).iter().all(|v| *v == Verdict::default()));
+        }
+        let sequence = [(LWIN, true), (VK_SPACE.0, true), (VK_SPACE.0, false), (LWIN, false)];
+        assert!(run(&mut Machine::default(), &ALL, &sequence).iter().all(|v| *v == Verdict::default()));
+    }
+
     #[test]
     fn numbered_apps() {
         let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (0x33, true), (0x33, true), (0x33, false), (LWIN, false)]);

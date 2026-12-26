@@ -1,7 +1,39 @@
 # Changes
 
+## 1.0.0 — Smooth Pro
+
+### English
+
+- Rebranded the modified project as **Smooth Pro** and moved the release version to `1.0.0`.
+- Documented the upstream source at [fursonek/smooth](https://github.com/fursonek/smooth).
+- Added maintainer attribution for **100dayvibecoding** and [@100dayvibecoding](https://www.tiktok.com/@100dayvibecoding).
+
+### Tiếng Việt
+
+- Đổi thương hiệu bản mod thành **Smooth Pro** và chuyển phiên bản sang `1.0.0`.
+- Ghi rõ nguồn upstream là [fursonek/smooth](https://github.com/fursonek/smooth).
+- Thêm thông tin maintainer **100dayvibecoding** và kênh [@100dayvibecoding](https://www.tiktok.com/@100dayvibecoding).
+
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
+
+## 0.5.1
+
+### Taskbar
+
+- Right-click CPU or Disk and choose **Taskbar layout** to align the bar to the left, centre or right.
+  By default the whole row is centred, including the clock and tray. You can centre Start and your apps, or pin the tray to the right.
+  Use **Balance sides** to place the app group between widgets while keeping the other tiles in order.
+- Drag a tile along the bar, use **Move left** or **Move right** in its menu, or move the rows in Settings.
+  Press Esc to cancel a drag. Hiding a widget and showing it again keeps its place.
+- Adjust the gap between tiles, use compact readings for CPU, RAM and Disk, or lock the layout against accidental drags.
+- Open hidden icons from the arrow, drag icons to pin them, switch keyboards and open the calendar and notifications from the clock.
+  Choose the controls to show under **Settings → System tray**.
+
+### Language and installation
+
+- Choose **Tiếng Việt** in **Settings → General → Language**. Search understands Vietnamese with or without accents.
+- Install or upgrade Smooth Pro with the Windows Installer package for Windows 11 x64. Quit Smooth Pro before running the MSI.
 
 ## 0.5.0
 

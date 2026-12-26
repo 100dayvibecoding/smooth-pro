@@ -14,14 +14,44 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Blocks, so call it on its own thread.
 pub fn file() -> Option<String> {
+    choose(false)
+}
+pub fn choose(shortcut: bool) -> Option<String> {
     unsafe {
         CoUninitialize();
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
-        let name = HSTRING::from(tr("Picture"));
-        d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: w!("*.png;*.ico;*.jpg;*.jpeg;*.webp;*.bmp") }]).ok()?;
+        let name = HSTRING::from(if shortcut { tr("Profile shortcut") } else { tr("Picture") });
+        let spec = if shortcut {
+            d.SetOptions(d.GetOptions().ok()? | FOS_NODEREFERENCELINKS).ok()?;
+            w!("*.lnk")
+        } else {
+            w!("*.png;*.ico;*.jpg;*.jpeg;*.webp;*.bmp")
+        };
+        d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: spec }]).ok()?;
         d.Show(None).ok()?;
         d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok().map(smooth_platform::util::take)
+    }
+}
+
+pub fn preset_path(save: bool) -> Option<std::path::PathBuf> {
+    unsafe {
+        CoUninitialize();
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let d: IFileDialog = if save {
+            let d: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL).ok()?;
+            d.SetFileName(w!("Smooth-preset.toml")).ok()?;
+            d.SetOptions(d.GetOptions().ok()? | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM).ok()?;
+            d.cast().ok()?
+        } else {
+            let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
+            d.SetOptions(d.GetOptions().ok()? | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM).ok()?;
+            d.cast().ok()?
+        };
+        d.SetDefaultExtension(w!("toml")).ok()?;
+        d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Smooth preset"), pszSpec: w!("*.toml") }]).ok()?;
+        d.Show(None).ok()?;
+        Some(smooth_platform::util::take(d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?).into())
     }
 }
 

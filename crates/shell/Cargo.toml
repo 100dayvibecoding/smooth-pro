@@ -11,6 +11,10 @@ license.workspace = true
 name = "smooth"
 path = "src/main.rs"
 
+[features]
+# Windows Installer owns the installed files and handles upgrades.
+msi = []
+
 [dependencies]
 smooth-core.workspace = true
 smooth-motion.workspace = true
