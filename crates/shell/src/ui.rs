@@ -338,14 +338,17 @@ impl<'a, 'p> Ui<'a, 'p> {
         let on = self.st.field == Some(f);
         let secret = f == Field::WifiPassword;
         let mask = |s: String| if secret { "•".repeat(s.chars().count()) } else { s };
-        let shown = mask(t.text.clone());
+        let before = mask(t.before(t.caret));
+        let after = mask(t.text.chars().skip(t.caret).collect());
+        let composition = if on && !secret { self.st.ime.clone() } else { String::new() };
+        let shown = format!("{before}{composition}{after}");
         if shown.is_empty() {
             self.text(placeholder, a, size, 400, self.c.faint);
         }
-        let x = |at: usize| self.p.measure(&mask(t.before(at)), size, 400);
-        let caret = x(t.caret);
+        let caret_before = self.p.measure(&mask(t.before(t.caret)), size, 400);
+        let caret = caret_before + self.p.measure(&composition, size, 400);
         let marked = t.selection();
-        let marked = (marked.0 != marked.1).then(|| (x(marked.0), x(marked.1)));
+        let marked = (marked.0 != marked.1).then(|| (self.p.measure(&mask(t.before(marked.0)), size, 400), self.p.measure(&mask(t.before(marked.1)), size, 400)));
         // Keep the caret in view.
         let shift = (caret - a.w + 4.0).max(0.0);
         self.out.edits.push((f, rect(a.x - shift, a.y, a.w + shift, a.h), size));
@@ -355,6 +358,9 @@ impl<'a, 'p> Ui<'a, 'p> {
         }
         if !shown.is_empty() {
             self.text(&shown, rect(a.x - shift, a.y, a.w + shift + 1000.0, a.h), size, 400, self.c.text);
+            if !composition.is_empty() {
+                self.text(&composition, rect(a.x + caret_before - shift, a.y, a.w + shift + 1000.0, a.h), size, 400, self.c.accent);
+            }
         }
         self.p.unclip();
         if on {

@@ -88,6 +88,7 @@ impl App {
             Ev::Wheel(h, d, x, y) => self.wheel(h, d, x, y),
             Ev::Key(k) => self.key_down(k),
             Ev::Char(c) => self.typed(c),
+            Ev::Ime { composition, result } => self.ime(composition, result),
             _ => {}
         }
     }
@@ -983,6 +984,7 @@ impl App {
             return;
         }
         self.commit_field();
+        self.st.ime.clear();
         self.st.field = f;
         if let Some(f) = f {
             if let Field::DisplayColor(id) = f {
@@ -1047,9 +1049,27 @@ impl App {
         }
         let Some(f) = self.st.field else { return };
         self.show_focus(None);
+        self.st.ime.clear();
         self.st.drafts.entry(f).or_default().insert(c.encode_utf8(&mut [0; 4]));
         self.dirty |= topic::EDIT;
         self.edited(f);
+    }
+    /// Apply text committed by Windows and keep unfinished IME text visible in the field.
+    fn ime(&mut self, composition: String, result: String) {
+        if self.shown.menu.is_some() {
+            return;
+        }
+        if self.st.field.is_none() {
+            self.set_field(self.home_field());
+        }
+        let Some(f) = self.st.field else { return };
+        self.show_focus(None);
+        if !result.is_empty() {
+            self.st.drafts.entry(f).or_default().insert(&result);
+            self.edited(f);
+        }
+        self.st.ime = composition;
+        self.dirty |= topic::EDIT;
     }
     /// The text of a field is different now.
     pub fn edited(&mut self, f: Field) {
@@ -1085,6 +1105,11 @@ impl App {
         let menu = self.shown.menu.is_some();
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
         match k {
+            VK_ESCAPE if !self.st.ime.is_empty() => {
+                self.st.ime.clear();
+                self.dirty |= topic::EDIT;
+                return;
+            }
             VK_ESCAPE if menu => return self.close_menu(),
             VK_F if ctrl && matches!(self.panel(), Some(What::Settings(_))) => {
                 self.show_focus(None);

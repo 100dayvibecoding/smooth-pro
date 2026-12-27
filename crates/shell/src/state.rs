@@ -478,6 +478,8 @@ pub struct State {
     pub month: bool,
     pub calendar_month: bool,
     pub drafts: BTreeMap<Field, TextBox>,
+    /// Text that the active Windows IME is still composing.
+    pub ime: String,
     pub field: Option<Field>,
     /// The source and current destination of a move in Settings. Only a drop changes the file.
     pub arranging: Option<(Island, Island)>,
@@ -578,6 +580,7 @@ impl State {
             month: false,
             calendar_month: true,
             drafts: Default::default(),
+            ime: String::new(),
             field: None,
             arranging: None,
             results: vec![],

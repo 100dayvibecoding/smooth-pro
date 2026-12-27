@@ -1,5 +1,19 @@
 # Changes
 
+## 1.0.6 — Smooth Pro resource and IME search update
+
+### English
+
+- Improved the compact Resource panel layout with aligned cards, progress tracks and clearer Network download/upload values.
+- Rendered Windows IME composition inline in custom text fields so Vietnamese input no longer opens a separate floating composition box.
+- Kept committed IME text connected to Start Search and added Escape handling for unfinished composition.
+
+### Tiếng Việt
+
+- Tối ưu layout của Resource panel với các card gọn hơn, thanh tiến trình thẳng hàng và giá trị download/upload của Network rõ hơn.
+- Hiển thị phần chữ đang ghép của Windows IME trực tiếp trong text field để bộ gõ tiếng Việt không mở thêm ô tạm nổi.
+- Giữ kết nối ký tự IME đã commit với Start Search và thêm xử lý Esc cho phần chữ đang ghép.
+
 ## 1.0.5 — Smooth Pro Taskbar shape hotfix
 
 ### English
