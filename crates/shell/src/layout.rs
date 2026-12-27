@@ -12,7 +12,9 @@ pub const MARGIN: f32 = 8.0;
 /// The strip kept free for the bar.
 pub fn strip(st: &State, ctx: Ctx) -> f32 {
     let second = if ctx.wrapped == 0 { 0.0 } else { st.cfg.bar.height() + st.gap(ctx.monitor) };
-    st.cfg.bar.home_height() + st.margin(ctx.monitor) + 4.0 + second
+    let edge_to_edge = st.cfg.bar.geometry.edge_to_edge && st.cfg.bar.geometry.shape != smooth_core::config::BarShape::Islands;
+    let margin = if edge_to_edge { 0.0 } else { st.margin(ctx.monitor) };
+    st.cfg.bar.home_height() + margin + 4.0 + second
 }
 
 /// A detached alert uses its own height without changing the bar under it.
@@ -232,9 +234,11 @@ pub fn rail(st: &State, ctx: Ctx, places: &[(Island, Rect)]) -> (Rect, Vec<f32>)
     let g = &st.cfg.bar.geometry;
     let first = places[0].1;
     let last = places.last().unwrap().1;
-    let (x, w) = if g.stretch { (0.0, ctx.w) } else { (first.x, last.right() - first.x) };
+    let edge_to_edge = g.edge_to_edge && g.shape != smooth_core::config::BarShape::Islands;
+    let (x, w) = if g.stretch || edge_to_edge { (0.0, ctx.w) } else { (first.x, last.right() - first.x) };
     let h = st.cfg.bar.height();
-    let y = if st.edge(ctx.monitor) == Edge::Top { st.margin(ctx.monitor) } else { ctx.h - st.margin(ctx.monitor) - h };
+    let margin = if edge_to_edge { 0.0 } else { st.margin(ctx.monitor) };
+    let y = if st.edge(ctx.monitor) == Edge::Top { margin } else { ctx.h - margin - h };
     let lines = if g.shape == smooth_core::config::BarShape::Divided { places.windows(2).map(|p| (p[0].1.right() + p[1].1.x) / 2.0).collect() } else { vec![] };
     (rect(x, y, w, h), lines)
 }
@@ -282,6 +286,23 @@ mod tests {
     }
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
+    }
+
+    #[test]
+    fn joined_rail_can_touch_screen_edges() {
+        use smooth_core::config::BarShape;
+        let (ctx, mut st) = screen(1920.0, 1080.0);
+        st.cfg.bar.geometry.shape = BarShape::Joined;
+        st.cfg.bar.geometry.stretch = false;
+        let places = vec![(Island::Apps, rect(120.0, 1040.0, 240.0, 40.0)), (Island::Status, rect(600.0, 1040.0, 120.0, 40.0))];
+
+        let ordinary = rail(&st, ctx, &places).0;
+        assert_eq!((ordinary.x, ordinary.w, ordinary.y), (120.0, 600.0, 1032.0));
+
+        st.cfg.bar.geometry.edge_to_edge = true;
+        let flush = rail(&st, ctx, &places).0;
+        assert_eq!((flush.x, flush.w, flush.y), (0.0, 1920.0, 1040.0));
+        assert_eq!(strip(&st, ctx), st.cfg.bar.home_height() + 4.0);
     }
     #[test]
     fn physical_margins_match_on_fractional_dpi_and_widget_overflow() {

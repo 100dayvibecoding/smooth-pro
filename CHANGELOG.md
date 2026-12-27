@@ -1,5 +1,19 @@
 # Changes
 
+## 1.0.4 — Smooth Pro Taskbar shape update
+
+### English
+
+- Added **Touch screen edges** for joined and divider bars to remove the visible gap around the Taskbar background.
+- Added **Square corners** to remove rounded corners from joined and divider bars.
+- Kept the existing Edge margin behaviour as the default for older configurations.
+
+### Tiếng Việt
+
+- Thêm **Touch screen edges** cho `Thanh liền` và `Có vạch` để bỏ khoảng hở quanh nền Taskbar.
+- Thêm **Square corners** để bỏ bo góc cho `Thanh liền` và `Có vạch`.
+- Giữ nguyên cách hoạt động của `Edge margin` làm mặc định để tương thích cấu hình cũ.
+
 ## 1.0.3 — Smooth Pro notification update
 
 ### English
