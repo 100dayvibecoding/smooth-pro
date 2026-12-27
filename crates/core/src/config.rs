@@ -56,7 +56,7 @@ choice!(
 choice!(Gauge { Auto, Text, Ring, Chart, Combined });
 choice!(Rate { Auto, Kilobytes, Megabits });
 choice!(DayLabel { System, Short, Weekday, Iso, None });
-choice!(StatusItem { Weather, Privacy, Keyboard, Language, Network, Volume, Battery, Clock, Bell, Desktop });
+choice!(StatusItem { Weather, Privacy, Keyboard, Language, Network, Volume, Battery, Bluetooth, Clock, Bell, Desktop });
 choice!(WidgetAction { Panel, Settings, TaskManager });
 choice!(GroupMode { Legacy, App, Profile, Window });
 choice!(ClickAction { Cycle, Recent, List });
@@ -115,6 +115,7 @@ pub enum Island {
     Cpu,
     Disk,
     Network,
+    Bluetooth,
     Ai,
     Github,
     ScreenTime,
@@ -133,6 +134,7 @@ impl Island {
         Island::Cpu,
         Island::Disk,
         Island::Network,
+        Island::Bluetooth,
         Island::Ai,
         Island::Github,
         Island::ScreenTime,
@@ -640,7 +642,7 @@ impl Bar {
     /// Restore relative positions without changing which widgets the user enabled.
     pub fn reset_order(&mut self) {
         use Island::*;
-        let default = [Disk, Network, Memory, Cpu, Github, ScreenTime, Wallpaper, Media, Timer, Pill, Apps, Ai, Tray, Status];
+        let default = [Disk, Network, Bluetooth, Memory, Cpu, Github, ScreenTime, Wallpaper, Media, Timer, Pill, Apps, Ai, Tray, Status];
         self.order.sort_by_key(|i| default.iter().position(|d| d == i));
     }
 
@@ -687,6 +689,8 @@ pub struct SystemTray {
     pub volume: bool,
     pub battery: bool,
     pub battery_percent: bool,
+    /// Show battery levels reported by connected Bluetooth devices.
+    pub bluetooth: bool,
     pub privacy: bool,
     pub clock: bool,
     pub two_rows: bool,
@@ -726,6 +730,7 @@ impl Default for SystemTray {
             volume: true,
             battery: true,
             battery_percent: true,
+            bluetooth: false,
             privacy: true,
             clock: true,
             two_rows: true,
@@ -1185,6 +1190,20 @@ mod tests {
         c.bar.toggle_widget(Memory);
         assert!(!c.bar.shows(Memory));
         assert_eq!(c.bar.arranged(false), [Pill, Apps, Tray, Status]);
+    }
+
+    #[test]
+    fn bluetooth_battery_tile_uses_the_normal_order_controls() {
+        use Island::*;
+        let mut c = Config::default();
+        c.bar.toggle_widget(Bluetooth);
+        assert!(c.bar.shows(Bluetooth));
+        assert!(c.bar.arranged(false).contains(&Bluetooth));
+        c.bar.move_to(Bluetooth, Disk);
+        let order = c.bar.arranged(false);
+        assert!(order.windows(2).any(|pair| pair == [Bluetooth, Disk]));
+        c.bar.toggle_widget(Bluetooth);
+        assert!(!c.bar.shows(Bluetooth));
     }
 
     #[test]

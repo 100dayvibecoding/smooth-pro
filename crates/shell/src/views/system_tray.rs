@@ -173,6 +173,20 @@ pub(super) fn bar(f: &mut Flow, st: &State, ctx: Ctx) {
                 }
             });
         }
+        if item == StatusItem::Bluetooth && cfg.bluetooth {
+            let devices: Vec<_> = st.net.devices.iter().filter(|d| d.connected && d.battery.is_some()).collect();
+            if !devices.is_empty() {
+                let levels = devices.iter().filter_map(|d| d.battery).map(|v| format!("{v}%")).collect::<Vec<_>>().join(" · ");
+                let names = devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ");
+                let width = cell + f.sh.measure(&levels, 12.0, 500, None).0.ceil() + 8.0;
+                let low = devices.iter().filter_map(|d| d.battery).min().is_some_and(|v| v <= 15);
+                f.add(width, |ui, mut r| {
+                    button(ui, r, tr("Bluetooth batteries"), &names, Act::Toggle(What::Quick(Quick::Bluetooth)), Menu::Network);
+                    ui.p.icon(super::bar::bluetooth_glyph(devices.first().map_or("", |d| d.name.as_str())), r.cut_left(cell), 16.0, if low { ui.c.bad } else { ui.c.text });
+                    ui.text(&levels, r, 12.0, 500, if low { ui.c.bad } else { ui.c.dim });
+                });
+            }
+        }
         if item == StatusItem::Volume && !cfg.volume && !cfg.network && battery.is_none() {
             f.add(cell, |ui, r| {
                 button(ui, r, tr("Quick settings"), "", quick(), Menu::Bar);

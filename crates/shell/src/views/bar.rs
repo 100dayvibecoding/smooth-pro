@@ -111,6 +111,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         if natural > room.w + 0.5 {
             let glyph = match i {
                 Island::Network => g::NETWORK,
+                Island::Bluetooth => g::BLUETOOTH,
                 Island::Memory => g::MEMORY,
                 Island::Cpu => g::CPU,
                 Island::Ai => g::BOLT,
@@ -150,6 +151,7 @@ fn detail(st: &State, i: Island) -> String {
             let u = st.cfg.bar.widgets.rate;
             format!("{} {}, {} {}", tr("Download"), rate(down, u), tr("Upload"), rate(up, u))
         }
+        Island::Bluetooth => bluetooth_detail(st),
         Island::Ai => {
             let all: Vec<_> = on_bar(st).map(|(p, w)| format!("{} {}", p.name, percent(st.cfg.ai.shown(w.used / 100.0)))).collect();
             let what = if st.cfg.ai.count == Count::Left && !all.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
@@ -198,6 +200,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Cpu => w("Processor"),
         Island::Disk => w("Disks"),
         Island::Network => w("Network"),
+        Island::Bluetooth => Some((tr("Bluetooth batteries").to_string(), Act::Toggle(What::Quick(Quick::Bluetooth)))),
         Island::Ai => w("AI limits"),
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
@@ -486,7 +489,8 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Status => return super::system_tray::bar(f, st, ctx),
         _ => {}
     }
-    f.gap(10.0);
+    let dense_resources = i == Island::Memory && st.cfg.bar.resource_cluster && st.cfg.bar.compact_widgets;
+    f.gap(if dense_resources { 7.0 } else { 10.0 });
     match i {
         Island::Memory if st.cfg.bar.resource_cluster => resource_cluster(f, st),
         Island::Memory | Island::Cpu => usage(f, st, i == Island::Cpu),
@@ -494,6 +498,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Timer => timer_tile(f, st),
         Island::Disk => storage(f, st),
         Island::Network => traffic(f, st),
+        Island::Bluetooth => bluetooth(f, st),
         Island::Ai => {
             let mut any = false;
             let cfg = &st.cfg.ai;
@@ -568,78 +573,125 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         }
         _ => {}
     }
-    f.gap(14.0);
+    f.gap(if dense_resources { 10.0 } else { 14.0 });
 }
 
-fn divider(f: &mut Flow) {
+fn divider(f: &mut Flow, dense: bool) {
     let c = f.c;
-    f.add(9.0, |ui, r| ui.p.fill(rect(r.cx(), r.y + 9.0, 1.0, r.h - 18.0), 0.5, c.line.alpha(0.7)));
+    let width = if dense { 7.0 } else { 9.0 };
+    f.add(width, |ui, r| ui.p.fill(rect(r.cx(), r.y + 9.0, 1.0, r.h - 18.0), 0.5, c.line.alpha(0.7)));
 }
 
-fn compact_metric(f: &mut Flow, value: &str, glyph: char, fraction: f32, color: Color) {
+fn bluetooth_devices(st: &State) -> impl Iterator<Item = &smooth_platform::net::Bluetooth> {
+    st.net.devices.iter().filter(|d| d.connected && d.battery.is_some())
+}
+
+pub(crate) fn bluetooth_glyph(name: &str) -> char {
+    let name = name.to_lowercase();
+    if ["mouse", "chuột", "trackball", "mx master", "m720", "m185", "arc touch"].iter().any(|word| name.contains(word)) {
+        g::MOUSE
+    } else if ["keyboard", "bàn phím", "keychron", "mx keys", "k380", "k480", "k580"].iter().any(|word| name.contains(word)) {
+        g::KEYBOARD
+    } else if ["headphones", "headset", "earbud", "airpods", "buds", "tai nghe", "beats", "wh-"].iter().any(|word| name.contains(word)) {
+        g::HEADPHONES
+    } else if ["speaker", "loa", "soundbar", "homepod", "nest audio"].iter().any(|word| name.contains(word)) {
+        g::SPEAKER
+    } else if ["gamepad", "controller", "xbox", "playstation", "dualsense", "dualshock", "joy-con", "8bitdo"].iter().any(|word| name.contains(word)) {
+        g::GAMEPAD
+    } else if ["iphone", "android", "pixel", "galaxy", "phone", "điện thoại"].iter().any(|word| name.contains(word)) {
+        g::PHONE
+    } else {
+        g::BLUETOOTH
+    }
+}
+
+fn bluetooth_detail(st: &State) -> String {
+    bluetooth_devices(st).filter_map(|d| d.battery.map(|b| format!("{} {}%", d.name, b))).collect::<Vec<_>>().join(", ")
+}
+
+fn bluetooth(f: &mut Flow, st: &State) {
     let c = f.c;
-    f.add(22.0, |ui, r| {
+    let devices: Vec<_> = bluetooth_devices(st).collect();
+    let low = devices.iter().filter_map(|d| d.battery).min().is_some_and(|b| b <= 15);
+    for (n, device) in devices.iter().enumerate() {
+        if n > 0 {
+            f.gap(5.0);
+            f.text("·", 12.0, 400, c.faint);
+            f.gap(5.0);
+        }
+        f.icon(bluetooth_glyph(&device.name), 15.0, if low { c.bad } else { c.dim });
+        f.gap(3.0);
+        let level = format!("{}%", device.battery.unwrap_or_default());
+        f.sized(&level, "100%", 12.5, 600, if low { c.bad } else { c.text });
+    }
+}
+
+fn compact_metric(f: &mut Flow, value: &str, glyph: char, fraction: f32, color: Color, dense: bool) {
+    let c = f.c;
+    f.add(if dense { 20.0 } else { 22.0 }, |ui, r| {
         ui.p.ring(r.cx(), r.cy(), 9.5, 2.3, fraction, color, c.track);
         ui.p.icon(glyph, r, 8.0, c.dim);
     });
-    f.gap(4.0);
+    f.gap(if dense { 2.0 } else { 4.0 });
     f.sized(value, "88%", 12.5, 600, c.text);
 }
 
 fn resource_cluster(f: &mut Flow, st: &State) {
     let c = f.c;
+    let dense = st.cfg.bar.compact_widgets;
+    let metric_gap = if dense { 2.0 } else { 4.0 };
     let ram = st.stats.mem_used as f32 / st.stats.mem_total.max(1) as f32;
     let mut has_previous = false;
     if st.cfg.bar.resource_shows(Island::Cpu) {
-        compact_metric(f, &percent(st.stats.cpu), g::CPU, st.stats.cpu, load_color(&c, st.stats.cpu));
+        compact_metric(f, &percent(st.stats.cpu), g::CPU, st.stats.cpu, load_color(&c, st.stats.cpu), dense);
         has_previous = true;
     }
     if st.cfg.bar.resource_shows(Island::Memory) {
         if has_previous {
-            divider(f);
+            divider(f, dense);
         }
-        compact_metric(f, &percent(ram), g::MEMORY, ram, load_color(&c, ram));
+        compact_metric(f, &percent(ram), g::MEMORY, ram, load_color(&c, ram), dense);
         has_previous = true;
     }
     if st.cfg.bar.resource_shows(Island::Disk) {
         if has_previous {
-            divider(f);
+            divider(f, dense);
         }
         if let Some(d) = st.disk() {
             f.icon(g::DISK, 15.0, c.dim);
-            f.gap(4.0);
+            f.gap(metric_gap);
             f.sized(&bytes(d.free), "88.8 GB", 12.5, 600, c.text);
         } else {
             f.icon(g::DISK, 15.0, c.dim);
-            f.gap(4.0);
+            f.gap(metric_gap);
             f.text("—", 12.5, 600, c.text);
         }
         has_previous = true;
     }
     if st.cfg.bar.resource_shows(Island::Network) {
         if has_previous {
-            divider(f);
+            divider(f, dense);
         }
         let (down, up) = st.network_rate();
         f.text("↓", 12.0, 600, c.accent);
-        f.gap(2.0);
+        f.gap(if dense { 1.0 } else { 2.0 });
         f.sized(&speed(down), "888 KB/s", 11.5, 400, c.text);
-        f.gap(4.0);
+        f.gap(if dense { 2.0 } else { 4.0 });
         f.text("↑", 12.0, 600, c.good);
-        f.gap(2.0);
+        f.gap(if dense { 1.0 } else { 2.0 });
         f.sized(&speed(up), "888 KB/s", 11.5, 400, c.text);
         has_previous = true;
     }
     if st.cfg.bar.resource_shows(Island::Ai) {
         if has_previous {
-            divider(f);
+            divider(f, dense);
         }
         if let Some((_, w)) = on_bar(st).next() {
             let v = w.used / 100.0;
-            compact_metric(f, &percent(st.cfg.ai.shown(v)), g::BOLT, st.cfg.ai.shown(v), load_color(&c, v));
+            compact_metric(f, &percent(st.cfg.ai.shown(v)), g::BOLT, st.cfg.ai.shown(v), load_color(&c, v), dense);
         } else {
             f.icon(g::BOLT, 15.0, c.dim);
-            f.gap(4.0);
+            f.gap(metric_gap);
             f.text("AI", 12.5, 600, c.dim);
         }
     }
@@ -1104,5 +1156,14 @@ mod tests {
         assert_eq!(super::compact("short", 10), "short");
         assert_eq!(super::compact("0123456789ABC", 10), "012345678…");
         assert_eq!(super::compact("Tiếng Việt rất dài", 10), "Tiếng Việ…");
+    }
+    #[test]
+    fn bluetooth_devices_get_useful_icons_from_their_names() {
+        assert_eq!(super::bluetooth_glyph("MX Master 3S"), crate::ui::g::MOUSE);
+        assert_eq!(super::bluetooth_glyph("Keychron K2"), crate::ui::g::KEYBOARD);
+        assert_eq!(super::bluetooth_glyph("AirPods Pro"), crate::ui::g::HEADPHONES);
+        assert_eq!(super::bluetooth_glyph("Xbox Wireless Controller"), crate::ui::g::GAMEPAD);
+        assert_eq!(super::bluetooth_glyph("Pixel 9"), crate::ui::g::PHONE);
+        assert_eq!(super::bluetooth_glyph("L80"), crate::ui::g::BLUETOOTH);
     }
 }

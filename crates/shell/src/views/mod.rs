@@ -89,6 +89,7 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Tray) => TRAY | ICONS,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS | EDIT | STATS | LIMITS | TIMER | MEDIA,
         What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS | LIMITS | CLOCK,
+        What::Island(I::Bluetooth) | What::Widget(I::Bluetooth) => NET | CLOCK,
         What::Widget(I::Memory | I::Cpu | I::Disk | I::Network) => STATS | LIMITS | CLOCK | ICONS,
         What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
         What::Island(I::Media) | What::Widget(I::Media) => MEDIA | ICONS | VIEW,

@@ -273,6 +273,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Cpu => tr("Processor"),
         Island::Disk => tr("Disks"),
         Island::Network => tr("Network"),
+        Island::Bluetooth => tr("Bluetooth batteries"),
         Island::Ai => tr("AI limits"),
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
@@ -290,6 +291,7 @@ pub(super) fn tile(i: Island) -> (char, &'static str) {
         Island::Memory => (g::MEMORY, "RAM"),
         Island::Disk => (g::DISK, tr("Disk")),
         Island::Network => (g::NETWORK, island_name(i)),
+        Island::Bluetooth => (g::BLUETOOTH, island_name(i)),
         Island::Ai => (g::BOLT, island_name(i)),
         Island::Github => (g::CODE, island_name(i)),
         Island::ScreenTime => (g::TIMER, island_name(i)),
@@ -448,7 +450,21 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Bar => {
             geometry::preview(l);
+            l.section(tr("Position"));
+            l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
             l.pick(tr("Taskbar alignment"), "", picks!(cfg.bar.alignment, bar.alignment; tr("Left") => Alignment::Left, tr("Center") => Alignment::Center, tr("Right") => Alignment::Right));
+            if cfg.bar.geometry.shape == BarShape::Islands {
+                let vertical = |v| Rc::new(move |c: &mut Config| c.bar.geometry.vertical = v) as Change;
+                l.pick(
+                    tr("Vertical alignment"),
+                    tr("Align tiles within the taskbar row"),
+                    &[
+                        (tr("Top"), cfg.bar.geometry.vertical == Vertical::Top, vertical(Vertical::Top)),
+                        (tr("Center"), cfg.bar.geometry.vertical == Vertical::Center, vertical(Vertical::Center)),
+                        (tr("Bottom"), cfg.bar.geometry.vertical == Vertical::Bottom, vertical(Vertical::Bottom)),
+                    ],
+                );
+            }
             if cfg.bar.alignment == Alignment::Center {
                 let row = if cfg.tray.align_right { tr("Main group") } else { tr("Whole row") };
                 l.pick(tr("Center on"), "", picks!(cfg.bar.center_apps, bar.center_apps; row => false, tr("Start + apps") => true));
@@ -456,8 +472,12 @@ fn rows(l: &mut List, p: Page) {
                     l.button(tr("Start + apps position"), tr("Move the app group and keep the other tiles in order"), tr("Balance sides"), Act::BalanceApps);
                 }
             }
-            l.button(tr("Group Chrome windows"), tr("One icon per app, profile or window"), tr("Configure"), Act::Open(What::Settings(Page::Apps)));
+            l.section(tr("Home position"));
+            widget::anchor(l, Island::Pill);
             l.pick(tr("System tray"), "", picks!(cfg.tray.align_right, tray.align_right; tr("With taskbar") => false, tr("Right edge") => true));
+            l.adjust(tr("Edge margin"), tr("Distance from the screen edge"), cfg.bar.geometry.margin.into(), Control::Margin, " px");
+            l.adjust(tr("Horizontal offset"), tr("Shift the taskbar left or right"), cfg.bar.geometry.offset.into(), Control::Shift, " px");
+            l.button(tr("Group Chrome windows"), tr("One icon per app, profile or window"), tr("Configure"), Act::Open(What::Settings(Page::Apps)));
             let home_tile = &cfg.bar.home_tile;
             l.section(tr("Home"));
             l.switch(tr("Show Home tile"), "", home_tile.mode != HomeMode::Hidden, Act::Set(Rc::new(|c| c.bar.home_tile.toggle())));
@@ -528,8 +548,7 @@ fn rows(l: &mut List, p: Page) {
                 l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Used space")=>DiskShows::Used, tr("Activity") => DiskShows::Activity));
             }
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
-            l.section(tr("Position"));
-            l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
+            l.section(tr("Multi-display and visibility"));
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
             if cfg.bar.all_screens {
                 l.pick(
@@ -582,6 +601,7 @@ fn rows(l: &mut List, p: Page) {
             if t.battery {
                 l.toggle(tr("Battery percentage"), "", t.battery_percent, |c| c.tray.battery_percent ^= true);
             }
+            l.toggle(tr("Bluetooth batteries"), tr("Show mouse and headset battery levels"), t.bluetooth, |c| c.tray.bluetooth ^= true);
             l.toggle(tr("Privacy indicators"), tr("Microphone, camera and location"), t.privacy, |c| c.tray.privacy ^= true);
             l.section(tr("Calendar and notifications"));
             l.toggle(tr("Date and time"), "", t.clock, |c| c.tray.clock ^= true);

@@ -1,5 +1,21 @@
 # Changes
 
+## 1.0.7 — Bluetooth device icons
+
+### English
+
+- Added a reorderable Bluetooth battery tile for the Taskbar with automatic refresh and low-battery highlighting.
+- Added recognizable Taskbar and Quick Bluetooth icons for mice, keyboards, headphones, speakers, gamepads and phones.
+- Kept Bluetooth battery percentages and low-battery highlighting beside each device icon.
+- Tightened the Compact widgets Resource cluster so CPU, RAM, Network and AI readings use less horizontal space.
+
+### Tiếng Việt
+
+- Thêm tile pin Bluetooth có thể sắp xếp trên Taskbar, tự cập nhật và cảnh báo pin thấp.
+- Thêm icon dễ nhận biết trên Taskbar và Quick Bluetooth cho chuột, bàn phím, tai nghe, loa, gamepad và điện thoại.
+- Giữ phần trăm pin Bluetooth và cảnh báo pin thấp cạnh icon của từng thiết bị.
+- Thu gọn Resource cluster khi bật Compact widgets để CPU, RAM, Network và AI chiếm ít chiều ngang hơn.
+
 ## 1.0.6 — Smooth Pro resource and IME search update
 
 ### English

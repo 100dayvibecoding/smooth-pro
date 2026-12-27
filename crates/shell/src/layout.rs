@@ -203,20 +203,30 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     let side = st.margin(ctx.monitor);
     let line = if bottom { ctx.h - side - home / 2.0 } else { side + home / 2.0 };
     let place = |p: Placed<Island>| {
-        let rest = if p.kind == Island::Pill { home } else { bar.height() };
+        let normal = if p.kind == Island::Pill { home } else { bar.height() };
         let line = line
             + match g.vertical {
                 Vertical::Center => 0.0,
-                Vertical::Top => (rest - home) / 2.0,
-                Vertical::Bottom => (home - rest) / 2.0,
+                Vertical::Top => (normal - home) / 2.0,
+                Vertical::Bottom => (home - normal) / 2.0,
             };
         let h = match grown {
             Some((i, s)) if i == p.kind => s.1,
             _ if p.kind == Island::Pill => bar::pill_height(st),
             _ => bar.height(),
         };
-        // Panels grow away from the edge.
-        (p.kind, rect(p.x, if bottom { line + rest / 2.0 - h } else { line - rest / 2.0 }, p.w, h))
+        // A taller Toast stays centred on the normal row. Explicitly opened
+        // panels keep growing away from the screen edge so they remain visible.
+        let y = if grown.is_some_and(|(i, _)| i == p.kind) {
+            if bottom {
+                line + normal / 2.0 - h
+            } else {
+                line - normal / 2.0
+            }
+        } else {
+            line - h / 2.0
+        };
+        (p.kind, rect(p.x, y, p.w, h))
     };
     let mut output: Vec<_> = placed.into_iter().map(place).collect();
     if !second.is_empty() {
@@ -504,6 +514,28 @@ mod tests {
                 let icons = st.tray_icons(width);
                 assert_eq!(icons.visible.len() + icons.overflow.len(), st.tray.len());
             }
+        }
+    }
+
+    #[test]
+    fn toast_is_centred_on_the_normal_bar_row_at_both_edges() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.toast = Some(crate::state::Toast {
+            note: smooth_platform::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Mail".into(), body: "A message".into(), at: st.now, face: None, link: None },
+            until: std::time::Instant::now() + std::time::Duration::from_secs(10),
+            to: crate::state::To::Sender,
+        });
+        let home = st.cfg.bar.home_height();
+        let height = bar::pill_height(&st);
+        let side = st.margin(ctx.monitor);
+        for edge in [Edge::Top, Edge::Bottom] {
+            st.cfg.bar.edge = edge;
+            let pill = islands(&st, &sh, &mut ctx, None).into_iter().find(|(i, _)| *i == Island::Pill).unwrap().1;
+            let centre = pill.y + pill.h / 2.0;
+            let expected = if edge == Edge::Top { side + home / 2.0 } else { ctx.h - side - home / 2.0 };
+            assert!((pill.h - height).abs() < 0.01);
+            assert!((centre - expected).abs() < 0.01, "{edge:?}: {pill:?} around {expected}");
         }
     }
 

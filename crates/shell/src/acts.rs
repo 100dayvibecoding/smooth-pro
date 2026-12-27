@@ -318,6 +318,9 @@ impl App {
             Act::Bluetooth(on) => {
                 self.st.net.bluetooth = Some(on);
                 let _ = self.to.net.send(net::Cmd::BluetoothPower(on));
+                if on && (self.st.cfg.tray.bluetooth || self.st.cfg.bar.shows(Island::Bluetooth)) {
+                    let _ = self.to.net.send(net::Cmd::Devices);
+                }
                 self.dirty |= topic::NET;
             }
             Act::Connect(ssid, ask) => {
