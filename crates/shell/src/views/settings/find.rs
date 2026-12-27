@@ -66,6 +66,7 @@ fn results(query: &str) -> Vec<(Page, &'static str, Option<Island>)> {
         (SystemTray, "Date and time", "đồng hồ lịch giờ giây clock seconds timezone"),
         (SystemTray, "Volume", "âm lượng loa volume"),
         (SystemTray, "Bluetooth batteries", "pin chuột tai nghe bluetooth mouse headset device"),
+        (SystemTray, "Bluetooth devices", "đổi icon tên thiết bị bluetooth customize mouse keyboard headphones speaker gamepad phone"),
         (SystemTray, "Tray icons", "khay hệ thống icon ẩn ghim"),
         (SystemTray, "System button order", "thứ tự nút hệ thống"),
         (Home, "Show name in Home panel", "lời chào tên"),

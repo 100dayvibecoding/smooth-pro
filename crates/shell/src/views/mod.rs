@@ -112,7 +112,7 @@ pub fn topics(w: &What) -> u32 {
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
         What::Settings(Page::Widgets) => VIEW | EDIT | ICONS | STATS | LIMITS,
-        What::Settings(Page::SystemTray) => VIEW | EDIT | ICONS | TRAY | CLOCK | SECONDS,
+        What::Settings(Page::SystemTray) => VIEW | EDIT | ICONS | TRAY | CLOCK | SECONDS | NET,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
     }
 }

@@ -602,6 +602,41 @@ fn rows(l: &mut List, p: Page) {
                 l.toggle(tr("Battery percentage"), "", t.battery_percent, |c| c.tray.battery_percent ^= true);
             }
             l.toggle(tr("Bluetooth batteries"), tr("Show mouse and headset battery levels"), t.bluetooth, |c| c.tray.bluetooth ^= true);
+            l.section(tr("Bluetooth devices"));
+            if st.net.devices.is_empty() {
+                l.note(tr("Pair a Bluetooth device in Windows to customize its icon and display name here."));
+            }
+            for device in &st.net.devices {
+                let saved = cfg.bluetooth.devices.get(&device.name);
+                let label = saved.filter(|v| !v.label.is_empty()).map_or_else(|| device.name.clone(), |v| v.label.clone());
+                let status = if device.connected { tr("Connected") } else { tr("Paired") };
+                let sub = device.battery.map_or_else(|| format!("{} · {}", device.name, status), |b| format!("{} · {} · {}%", device.name, status, b));
+                l.field(&label, &sub, Field::BluetoothName(bluetooth_key(&device.name)), &label);
+                let icon = saved.map_or(BluetoothIcon::Auto, |v| v.icon);
+                let name = device.name.clone();
+                let choices = [
+                    (tr("Auto"), BluetoothIcon::Auto),
+                    (tr("Mouse"), BluetoothIcon::Mouse),
+                    (tr("Keyboard"), BluetoothIcon::Keyboard),
+                    (tr("Headphones"), BluetoothIcon::Headphones),
+                    (tr("Speaker"), BluetoothIcon::Speaker),
+                    (tr("Gamepad"), BluetoothIcon::Gamepad),
+                    (tr("Phone"), BluetoothIcon::Phone),
+                    (tr("Bluetooth"), BluetoothIcon::Bluetooth),
+                ];
+                let items = choices.map(|(title, choice)| {
+                    let key = name.clone();
+                    let act: Change = Rc::new(move |c: &mut Config| {
+                        let entry = c.bluetooth.devices.entry(key.clone()).or_default();
+                        entry.icon = choice;
+                        if entry.icon == BluetoothIcon::Auto && entry.label.is_empty() {
+                            c.bluetooth.devices.remove(&key);
+                        }
+                    });
+                    (title, icon == choice, act)
+                });
+                l.pick(tr("Icon"), tr("Choose the icon shown for this device on the Taskbar and in Quick settings."), &items);
+            }
             l.toggle(tr("Privacy indicators"), tr("Microphone, camera and location"), t.privacy, |c| c.tray.privacy ^= true);
             l.section(tr("Calendar and notifications"));
             l.toggle(tr("Date and time"), "", t.clock, |c| c.tray.clock ^= true);

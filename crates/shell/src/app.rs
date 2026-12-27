@@ -1796,6 +1796,9 @@ impl App {
                     self.st.adapters = os::stats::adapters();
                     self.later(Tick::Stats, 0);
                 }
+                if *page == Page::SystemTray {
+                    let _ = self.to.net.send(net::Cmd::Devices);
+                }
                 self.st.color_fields();
                 let c = &self.st.cfg;
                 let game_paths = c.games.exes.join("; ");

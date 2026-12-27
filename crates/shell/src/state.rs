@@ -154,8 +154,19 @@ pub enum Field {
     DisplayColor(isize),
     Font,
     Filter,
+    BluetoothName(u64),
     /// The search in what was copied.
     Clips,
+}
+
+/// A stable, local key for a Bluetooth device name while a settings field is open.
+pub(crate) fn bluetooth_key(name: &str) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in name.to_lowercase().as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
 }
 
 #[derive(Clone, Debug, PartialEq)]

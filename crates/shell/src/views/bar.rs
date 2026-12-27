@@ -5,7 +5,7 @@ use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Ai, Count, Detail, DiskShows, Gauge, HomeIdle, HomeMode, Indicator, Island, Rate, WidgetAction};
+use smooth_core::config::{Ai, BluetoothIcon, Count, Detail, DiskShows, Gauge, HomeIdle, HomeMode, Indicator, Island, Rate, WidgetAction};
 use smooth_core::date::{countdown, minutes, span, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, tr};
@@ -586,7 +586,7 @@ fn bluetooth_devices(st: &State) -> impl Iterator<Item = &smooth_platform::net::
     st.net.devices.iter().filter(|d| d.connected && d.battery.is_some())
 }
 
-pub(crate) fn bluetooth_glyph(name: &str) -> char {
+fn automatic_bluetooth_glyph(name: &str) -> char {
     let name = name.to_lowercase();
     if ["mouse", "chuột", "trackball", "mx master", "m720", "m185", "arc touch"].iter().any(|word| name.contains(word)) {
         g::MOUSE
@@ -605,8 +605,30 @@ pub(crate) fn bluetooth_glyph(name: &str) -> char {
     }
 }
 
+pub(crate) fn bluetooth_glyph_for(st: &State, name: &str) -> char {
+    let icon = st.cfg.bluetooth.devices.get(name).map_or(BluetoothIcon::Auto, |v| v.icon);
+    bluetooth_glyph_with(name, icon)
+}
+
+fn bluetooth_glyph_with(name: &str, icon: BluetoothIcon) -> char {
+    match icon {
+        BluetoothIcon::Auto => automatic_bluetooth_glyph(name),
+        BluetoothIcon::Mouse => g::MOUSE,
+        BluetoothIcon::Keyboard => g::KEYBOARD,
+        BluetoothIcon::Headphones => g::HEADPHONES,
+        BluetoothIcon::Speaker => g::SPEAKER,
+        BluetoothIcon::Gamepad => g::GAMEPAD,
+        BluetoothIcon::Phone => g::PHONE,
+        BluetoothIcon::Bluetooth => g::BLUETOOTH,
+    }
+}
+
+pub(crate) fn bluetooth_label(st: &State, name: &str) -> String {
+    st.cfg.bluetooth.devices.get(name).and_then(|v| (!v.label.is_empty()).then_some(v.label.clone())).unwrap_or_else(|| name.to_owned())
+}
+
 fn bluetooth_detail(st: &State) -> String {
-    bluetooth_devices(st).filter_map(|d| d.battery.map(|b| format!("{} {}%", d.name, b))).collect::<Vec<_>>().join(", ")
+    bluetooth_devices(st).filter_map(|d| d.battery.map(|b| format!("{} {}%", bluetooth_label(st, &d.name), b))).collect::<Vec<_>>().join(", ")
 }
 
 fn bluetooth(f: &mut Flow, st: &State) {
@@ -619,7 +641,7 @@ fn bluetooth(f: &mut Flow, st: &State) {
             f.text("·", 12.0, 400, c.faint);
             f.gap(5.0);
         }
-        f.icon(bluetooth_glyph(&device.name), 15.0, if low { c.bad } else { c.dim });
+        f.icon(bluetooth_glyph_for(st, &device.name), 15.0, if low { c.bad } else { c.dim });
         f.gap(3.0);
         let level = format!("{}%", device.battery.unwrap_or_default());
         f.sized(&level, "100%", 12.5, 600, if low { c.bad } else { c.text });
@@ -1159,11 +1181,18 @@ mod tests {
     }
     #[test]
     fn bluetooth_devices_get_useful_icons_from_their_names() {
-        assert_eq!(super::bluetooth_glyph("MX Master 3S"), crate::ui::g::MOUSE);
-        assert_eq!(super::bluetooth_glyph("Keychron K2"), crate::ui::g::KEYBOARD);
-        assert_eq!(super::bluetooth_glyph("AirPods Pro"), crate::ui::g::HEADPHONES);
-        assert_eq!(super::bluetooth_glyph("Xbox Wireless Controller"), crate::ui::g::GAMEPAD);
-        assert_eq!(super::bluetooth_glyph("Pixel 9"), crate::ui::g::PHONE);
-        assert_eq!(super::bluetooth_glyph("L80"), crate::ui::g::BLUETOOTH);
+        assert_eq!(super::automatic_bluetooth_glyph("MX Master 3S"), crate::ui::g::MOUSE);
+        assert_eq!(super::automatic_bluetooth_glyph("Keychron K2"), crate::ui::g::KEYBOARD);
+        assert_eq!(super::automatic_bluetooth_glyph("AirPods Pro"), crate::ui::g::HEADPHONES);
+        assert_eq!(super::automatic_bluetooth_glyph("Xbox Wireless Controller"), crate::ui::g::GAMEPAD);
+        assert_eq!(super::automatic_bluetooth_glyph("Pixel 9"), crate::ui::g::PHONE);
+        assert_eq!(super::automatic_bluetooth_glyph("L80"), crate::ui::g::BLUETOOTH);
+    }
+    #[test]
+    fn bluetooth_device_icon_override_wins_over_name_detection() {
+        use smooth_core::config::BluetoothIcon;
+        assert_eq!(super::bluetooth_glyph_with("AirPods Pro", BluetoothIcon::Mouse), crate::ui::g::MOUSE);
+        assert_eq!(super::bluetooth_glyph_with("Desk mouse", BluetoothIcon::Headphones), crate::ui::g::HEADPHONES);
+        assert_eq!(super::bluetooth_glyph_with("Unknown", BluetoothIcon::Auto), crate::ui::g::BLUETOOTH);
     }
 }
