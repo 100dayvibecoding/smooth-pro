@@ -54,6 +54,9 @@ pub fn run(args: &[String]) -> Result<()> {
                 "day" => BuiltIn::Day,
                 "focus" => BuiltIn::Focus,
                 "classic" => BuiltIn::Classic,
+                "aurora" => BuiltIn::Aurora,
+                "edge" => BuiltIn::Edge,
+                "studio" => BuiltIn::Studio,
                 _ => BuiltIn::Midnight,
             };
             id.make(&st.cfg).apply(&mut st.cfg, Parts::ALL);

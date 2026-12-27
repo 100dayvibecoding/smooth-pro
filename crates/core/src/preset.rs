@@ -13,9 +13,12 @@ pub enum BuiltIn {
     Focus,
     Day,
     Classic,
+    Aurora,
+    Edge,
+    Studio,
 }
 impl BuiltIn {
-    pub const ALL: [Self; 5] = [Self::Midnight, Self::Clear, Self::Focus, Self::Day, Self::Classic];
+    pub const ALL: [Self; 8] = [Self::Midnight, Self::Clear, Self::Focus, Self::Day, Self::Classic, Self::Aurora, Self::Edge, Self::Studio];
 
     pub fn make(self, cfg: &Config) -> Preset {
         let mut p = Preset::capture(cfg);
@@ -24,6 +27,9 @@ impl BuiltIn {
             Self::Clear => (Glass::Wallpaper, "#112039", 38, "#8EC9FF", HomeMode::Activity, GroupMode::Profile),
             Self::Focus => (Glass::Solid, "#131820", 100, "#91DCBA", HomeMode::Hidden, GroupMode::App),
             Self::Day => (Glass::Live, "#F3F6FC", 78, "#2856B0", HomeMode::Icon, GroupMode::Profile),
+            Self::Aurora => (Glass::Live, "#102A2A", 62, "#65E6C2", HomeMode::Activity, GroupMode::Profile),
+            Self::Edge => (Glass::Solid, "#111318", 100, "#A9B9FF", HomeMode::Hidden, GroupMode::App),
+            Self::Studio => (Glass::Wallpaper, "#20242D", 72, "#F2B880", HomeMode::Greeting, GroupMode::Window),
             Self::Classic => {
                 p.theme = Theme::Auto;
                 p.glass = Glass::Live;
@@ -33,6 +39,7 @@ impl BuiltIn {
                 p.buttons = AppButtons::default();
                 p.home = HomeMode::Greeting;
                 p.chrome = GroupMode::Legacy;
+                p.resource_cluster = false;
                 p.geometry = Geometry::default();
                 return p;
             }
@@ -59,6 +66,23 @@ impl BuiltIn {
         p.chrome = chrome;
         p.geometry.shape = BarShape::Islands;
         p.geometry.stretch = false;
+        p.resource_cluster = matches!(self, Self::Aurora | Self::Edge);
+        if self == Self::Edge {
+            p.geometry.shape = BarShape::Joined;
+            p.geometry.stretch = true;
+            p.geometry.edge_to_edge = true;
+            p.geometry.square_corners = true;
+            p.compact = true;
+            p.alignment = Alignment::Center;
+            p.spacing = 4;
+        }
+        if self == Self::Studio {
+            p.geometry.shape = BarShape::Divided;
+            p.geometry.stretch = true;
+            p.alignment = Alignment::Left;
+            p.tray_right = true;
+            p.spacing = 6;
+        }
         if self == Self::Midnight {
             p.spacing = 9;
             p.size = Size::Small;
@@ -108,6 +132,8 @@ pub struct Preset {
     pub geometry: Geometry,
     pub icon_size: f32,
     pub compact: bool,
+    #[serde(default)]
+    pub resource_cluster: bool,
     pub order: Vec<Island>,
     pub hidden: Vec<Island>,
     pub home: HomeMode,
@@ -138,6 +164,7 @@ impl Preset {
             geometry: b.geometry.clone(),
             icon_size: b.icon_size,
             compact: b.compact_widgets,
+            resource_cluster: b.resource_cluster,
             order: b.order.clone(),
             hidden: b.hidden_widgets.clone(),
             home: b.home_tile.mode,
@@ -180,6 +207,7 @@ impl Preset {
             b.geometry.clone_from(&self.geometry);
             b.icon_size = self.icon_size;
             b.compact_widgets = self.compact;
+            b.resource_cluster = self.resource_cluster;
             b.order.clone_from(&self.order);
             b.hidden_widgets.clone_from(&self.hidden);
             b.home_tile.select(self.home);

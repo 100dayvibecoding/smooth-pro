@@ -170,12 +170,8 @@ impl Lister {
 }
 
 pub fn toggle_desktop() -> windows::core::Result<()> {
-    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
-    use windows::Win32::UI::Shell::{IShellDispatch4, Shell};
-    unsafe {
-        let shell: IShellDispatch4 = CoCreateInstance(&Shell, None, CLSCTX_ALL)?;
-        shell.ToggleDesktop()
-    }
+    crate::keys::toggle_desktop();
+    Ok(())
 }
 
 pub fn foreground() -> isize {

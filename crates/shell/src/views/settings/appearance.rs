@@ -236,6 +236,9 @@ pub(super) fn name(p: BuiltIn) -> &'static str {
         BuiltIn::Day => tr("Soft daylight"),
         BuiltIn::Focus => tr("Focus"),
         BuiltIn::Classic => tr("Classic"),
+        BuiltIn::Aurora => tr("Aurora resources"),
+        BuiltIn::Edge => tr("Edge-to-edge"),
+        BuiltIn::Studio => tr("Studio workspace"),
     }
 }
 
@@ -327,5 +330,6 @@ fn description(p: &Preset) -> String {
         GroupMode::Window => tr("Window"),
         GroupMode::Legacy => tr("Old"),
     };
-    format!("{glass} {value}%  ·  Home {home}  ·  Chrome {group}")
+    let resources = if p.resource_cluster { format!("  ·  {}", tr("Resource cluster")) } else { String::new() };
+    format!("{glass} {value}%  ·  Home {home}  ·  Chrome {group}{resources}")
 }

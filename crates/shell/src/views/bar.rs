@@ -134,6 +134,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
 fn detail(st: &State, i: Island) -> String {
     let s = &st.stats;
     match i {
+        Island::Memory if st.cfg.bar.resource_cluster => resource_detail(st),
         Island::Memory if s.mem_total > 0 => format!("{}, {}", percent(s.mem_used as f32 / s.mem_total as f32), bytes(s.mem_used)),
         Island::Cpu => percent(s.cpu),
         Island::Disk => st.disk().map_or_else(
@@ -487,6 +488,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     }
     f.gap(10.0);
     match i {
+        Island::Memory if st.cfg.bar.resource_cluster => resource_cluster(f, st),
         Island::Memory | Island::Cpu => usage(f, st, i == Island::Cpu),
         Island::Media => player(f, st),
         Island::Timer => timer_tile(f, st),
@@ -567,6 +569,104 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         _ => {}
     }
     f.gap(14.0);
+}
+
+fn divider(f: &mut Flow) {
+    let c = f.c;
+    f.add(9.0, |ui, r| ui.p.fill(rect(r.cx(), r.y + 9.0, 1.0, r.h - 18.0), 0.5, c.line.alpha(0.7)));
+}
+
+fn compact_metric(f: &mut Flow, value: &str, glyph: char, fraction: f32, color: Color) {
+    let c = f.c;
+    f.add(22.0, |ui, r| {
+        ui.p.ring(r.cx(), r.cy(), 9.5, 2.3, fraction, color, c.track);
+        ui.p.icon(glyph, r, 8.0, c.dim);
+    });
+    f.gap(4.0);
+    f.sized(value, "88%", 12.5, 600, c.text);
+}
+
+fn resource_cluster(f: &mut Flow, st: &State) {
+    let c = f.c;
+    let ram = st.stats.mem_used as f32 / st.stats.mem_total.max(1) as f32;
+    let mut has_previous = false;
+    if st.cfg.bar.resource_shows(Island::Cpu) {
+        compact_metric(f, &percent(st.stats.cpu), g::CPU, st.stats.cpu, load_color(&c, st.stats.cpu));
+        has_previous = true;
+    }
+    if st.cfg.bar.resource_shows(Island::Memory) {
+        if has_previous {
+            divider(f);
+        }
+        compact_metric(f, &percent(ram), g::MEMORY, ram, load_color(&c, ram));
+        has_previous = true;
+    }
+    if st.cfg.bar.resource_shows(Island::Disk) {
+        if has_previous {
+            divider(f);
+        }
+        if let Some(d) = st.disk() {
+            f.icon(g::DISK, 15.0, c.dim);
+            f.gap(4.0);
+            f.sized(&bytes(d.free), "88.8 GB", 12.5, 600, c.text);
+        } else {
+            f.icon(g::DISK, 15.0, c.dim);
+            f.gap(4.0);
+            f.text("—", 12.5, 600, c.text);
+        }
+        has_previous = true;
+    }
+    if st.cfg.bar.resource_shows(Island::Network) {
+        if has_previous {
+            divider(f);
+        }
+        let (down, up) = st.network_rate();
+        f.text("↓", 12.0, 600, c.accent);
+        f.gap(2.0);
+        f.sized(&speed(down), "888 KB/s", 11.5, 400, c.text);
+        f.gap(4.0);
+        f.text("↑", 12.0, 600, c.good);
+        f.gap(2.0);
+        f.sized(&speed(up), "888 KB/s", 11.5, 400, c.text);
+        has_previous = true;
+    }
+    if st.cfg.bar.resource_shows(Island::Ai) {
+        if has_previous {
+            divider(f);
+        }
+        if let Some((_, w)) = on_bar(st).next() {
+            let v = w.used / 100.0;
+            compact_metric(f, &percent(st.cfg.ai.shown(v)), g::BOLT, st.cfg.ai.shown(v), load_color(&c, v));
+        } else {
+            f.icon(g::BOLT, 15.0, c.dim);
+            f.gap(4.0);
+            f.text("AI", 12.5, 600, c.dim);
+        }
+    }
+}
+
+fn resource_detail(st: &State) -> String {
+    let ram = st.stats.mem_used as f32 / st.stats.mem_total.max(1) as f32;
+    let (down, up) = st.network_rate();
+    let mut parts = Vec::new();
+    if st.cfg.bar.resource_shows(Island::Cpu) {
+        parts.push(format!("CPU {}", percent(st.stats.cpu)));
+    }
+    if st.cfg.bar.resource_shows(Island::Memory) {
+        parts.push(format!("RAM {}", percent(ram)));
+    }
+    if st.cfg.bar.resource_shows(Island::Disk) {
+        let disk = st.disk().map_or_else(|| "—".into(), |d| bytes(d.free));
+        parts.push(format!("Disk {disk}"));
+    }
+    if st.cfg.bar.resource_shows(Island::Network) {
+        parts.push(format!("↓ {}, ↑ {}", speed(down), speed(up)));
+    }
+    if st.cfg.bar.resource_shows(Island::Ai) {
+        let ai = on_bar(st).next().map_or_else(|| "—".into(), |(_, w)| percent(st.cfg.ai.shown(w.used / 100.0)));
+        parts.push(format!("AI {ai}"));
+    }
+    parts.join(", ")
 }
 
 /// Seconds since 1970 in UTC; the state keeps local time.

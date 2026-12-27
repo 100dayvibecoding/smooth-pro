@@ -12,8 +12,17 @@ pub const FACE: &str = "face:";
 /// Pictures to look at closely: only a few of them are kept.
 pub const BIG: &str = "big:";
 
+const CLAUDE_LOGO: &[u8] = include_bytes!("../res/claude.png");
+const OPENAI_LOGO: &[u8] = include_bytes!("../res/openai.png");
+
 /// Slow; runs on a worker thread.
 pub fn load(key: &str) -> Option<Pixels> {
+    if key == "logo:claude" {
+        return image::decode(CLAUDE_LOGO, 96).ok();
+    }
+    if matches!(key, "logo:openai" | "logo:codex" | "logo:gpt") {
+        return image::decode(OPENAI_LOGO, 96).ok();
+    }
     if let Some(p) = key.strip_prefix("preview:") {
         return apps::preview(p, 256);
     }

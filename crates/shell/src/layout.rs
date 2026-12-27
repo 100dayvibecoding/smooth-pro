@@ -236,7 +236,7 @@ pub fn rail(st: &State, ctx: Ctx, places: &[(Island, Rect)]) -> (Rect, Vec<f32>)
     let last = places.last().unwrap().1;
     let edge_to_edge = g.edge_to_edge && g.shape != smooth_core::config::BarShape::Islands;
     let (x, w) = if g.stretch || edge_to_edge { (0.0, ctx.w) } else { (first.x, last.right() - first.x) };
-    let h = st.cfg.bar.height();
+    let h = if edge_to_edge { st.cfg.bar.home_height() + 4.0 } else { st.cfg.bar.height() };
     let margin = if edge_to_edge { 0.0 } else { st.margin(ctx.monitor) };
     let y = if st.edge(ctx.monitor) == Edge::Top { margin } else { ctx.h - margin - h };
     let lines = if g.shape == smooth_core::config::BarShape::Divided { places.windows(2).map(|p| (p[0].1.right() + p[1].1.x) / 2.0).collect() } else { vec![] };
@@ -301,8 +301,8 @@ mod tests {
 
         st.cfg.bar.geometry.edge_to_edge = true;
         let flush = rail(&st, ctx, &places).0;
-        assert_eq!((flush.x, flush.w, flush.y), (0.0, 1920.0, 1040.0));
-        assert_eq!(strip(&st, ctx), st.cfg.bar.home_height() + 4.0);
+        assert_eq!((flush.x, flush.w, flush.y), (0.0, 1920.0, 1036.0));
+        assert_eq!((flush.h, strip(&st, ctx)), (44.0, st.cfg.bar.home_height() + 4.0));
     }
     #[test]
     fn physical_margins_match_on_fractional_dpi_and_widget_overflow() {
