@@ -725,8 +725,9 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 Drawn::Folder(icons)
             } else {
                 match ui.st.icon(&t.id) {
-                    Some(b) => match badge {
-                        Some(label) => {
+                    Some(b) => match (info.filter(|b| b.profile).and_then(|_| st.profile_avatar(&t.id)), badge) {
+                        (Some(avatar), _) => Drawn::Avatar(b, avatar),
+                        (None, Some(label)) => {
                             let color = st.cfg.bar.grouping.colors.get(key).and_then(|v| Color::parse(v)).unwrap_or_else(|| {
                                 let colors = [0x8ebaff, 0xf8b06c, 0x88e4c0, 0xd0a2ff, 0xf698b9, 0x8ad7f8];
                                 let i = label.bytes().map(|b| b as usize).sum::<usize>() % colors.len();
@@ -735,7 +736,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                             let left = info.is_some_and(|b| b.icon.to_ascii_lowercase().ends_with(".lnk"));
                             Drawn::Badged(b, label, color, left)
                         }
-                        None => Drawn::Icon(b, 1.0),
+                        (None, None) => Drawn::Icon(b, 1.0),
                     },
                     None => Drawn::Letter(name),
                 }

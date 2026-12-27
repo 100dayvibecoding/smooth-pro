@@ -10,6 +10,7 @@ pub mod g {
     //! Glyphs of Segoe Fluent Icons.
     pub const SETTINGS: char = '\u{E713}';
     pub const SEARCH: char = '\u{E721}';
+    pub const REFRESH: char = '\u{E72C}';
     pub const WIFI: [char; 5] = ['\u{EB5E}', '\u{E872}', '\u{E873}', '\u{E874}', '\u{E701}'];
     pub const ETHERNET: char = '\u{E839}';
     pub const OFFLINE: char = '\u{F384}';
@@ -136,6 +137,7 @@ pub struct Sprite {
 pub enum Drawn {
     Icon(Rc<Bitmap>, f32),
     Badged(Rc<Bitmap>, String, Color, bool),
+    Avatar(Rc<Bitmap>, Rc<Bitmap>),
     Folder(Vec<Rc<Bitmap>>),
     /// Name to take a letter from while there is no icon.
     Letter(String),
@@ -150,6 +152,7 @@ impl PartialEq for Drawn {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Badged(a, x, c, i), Drawn::Badged(b, y, d, j)) => Rc::ptr_eq(a, b) && x == y && c == d && i == j,
+            (Drawn::Avatar(a, x), Drawn::Avatar(b, y)) => Rc::ptr_eq(a, b) && Rc::ptr_eq(x, y),
             (Drawn::Folder(a), Drawn::Folder(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| Rc::ptr_eq(x, y)),
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
             (Drawn::Chevron(a), Drawn::Chevron(b)) => a == b,
@@ -433,6 +436,14 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
             p.stroke(badge.inset(0.5, 0.5), side / 2.0, 1.0, c.solid);
             let fg = if color.contrast(Color::WHITE) > color.contrast(Color::BLACK) { Color::WHITE } else { Color::BLACK };
             p.text(label, badge, Ui::style(if label.len() > 1 { side * 0.54 } else { side * 0.66 }, 700, fg, Align::Center));
+        }
+        Drawn::Avatar(base, avatar) => {
+            p.image_fit(base, r, 1.0);
+            let side = (r.h * 0.48).clamp(11.0, 18.0).min(r.w);
+            let badge = rect(r.right() - side, r.bottom() - side, side, side);
+            p.fill(badge, side / 2.0, c.solid);
+            p.image_fit(avatar, badge.inset(1.0, 1.0), 1.0);
+            p.stroke(badge.inset(0.5, 0.5), side / 2.0, 1.0, c.solid);
         }
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
