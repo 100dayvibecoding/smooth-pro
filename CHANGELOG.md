@@ -1,5 +1,21 @@
 # Changes
 
+## 1.0.3 — Smooth Pro notification update
+
+### English
+
+- Reduced the notification Toast height and width so it stays aligned with the Taskbar.
+- Compact long notification titles and bodies with a Unicode-safe ellipsis.
+- Re-read notification payloads when Windows updates an existing notification ID.
+- Synchronize the visible Toast when its notification changes or is dismissed.
+
+### Tiếng Việt
+
+- Giảm chiều cao và chiều rộng Toast để đồng bộ với Taskbar.
+- Rút gọn title và body dài bằng dấu ba chấm an toàn với Unicode.
+- Đọc lại nội dung khi Windows cập nhật notification cùng ID.
+- Đồng bộ Toast đang hiển thị khi notification thay đổi hoặc bị dismiss.
+
 ## 1.0.2 — Smooth Pro Spotify media update
 
 ### English
