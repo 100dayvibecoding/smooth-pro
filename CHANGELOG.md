@@ -1,5 +1,21 @@
 # Changes
 
+## 1.0.1 — Smooth Pro Game mode update
+
+### English
+
+- Improved Game mode detection for common Steam, Epic Games, GOG, Ubisoft, Riot, EA, Rockstar, Xbox Games, Minecraft Launcher and Battle.net paths.
+- Added a short transition debounce to prevent Taskbar flicker during fullscreen changes and Alt+Tab.
+- Paused unnecessary background work while a game owns the fullscreen display and resumed it when the desktop returns.
+- Added **Settings → General → Game mode → Extra game executables** for custom `.exe` names or paths.
+
+### Tiếng Việt
+
+- Cải thiện nhận diện Game mode cho các đường dẫn phổ biến của Steam, Epic Games, GOG, Ubisoft, Riot, EA, Rockstar, Xbox Games, Minecraft Launcher và Battle.net.
+- Thêm khoảng ổn định ngắn để tránh Taskbar nhấp nháy khi đổi fullscreen hoặc Alt+Tab.
+- Tạm dừng tác vụ nền không cần thiết khi game chiếm fullscreen và khôi phục khi quay lại desktop.
+- Thêm **Settings → General → Game mode → Extra game executables** để nhập tên hoặc đường dẫn `.exe` tùy chọn.
+
 ## 1.0.0 — Smooth Pro
 
 ### English

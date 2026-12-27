@@ -150,6 +150,7 @@ pub enum Field {
     Alias,
     BadgeColor,
     FolderName,
+    GamePaths,
     DisplayColor(isize),
     Font,
     Filter,
