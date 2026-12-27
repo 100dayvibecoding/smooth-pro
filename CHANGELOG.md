@@ -1,5 +1,21 @@
 # Changes
 
+## 1.0.2 — Smooth Pro Spotify media update
+
+### English
+
+- Added Spotify launch and search shortcuts. Type `Spotify` to open the app or `spotify <query>` to search music from Start.
+- Added a direct **Open Spotify** action to the empty Music widget.
+- Added a **Switch to Spotify** action when Spotify and another media player have active Windows media sessions.
+- Kept Play, Pause, Previous, Next and seek controls connected through Windows Media Session.
+
+### Tiếng Việt
+
+- Thêm shortcut mở và tìm kiếm Spotify. Nhập `Spotify` để mở app hoặc `spotify <nội dung>` để tìm nhạc từ Start.
+- Thêm nút **Open Spotify** trong Music widget khi chưa có bài đang phát.
+- Thêm nút **Switch to Spotify** khi Spotify và player khác cùng có Windows media session.
+- Giữ các nút Play, Pause, Previous, Next và tua nhạc qua Windows Media Session.
+
 ## 1.0.1 — Smooth Pro Game mode update
 
 ### English
