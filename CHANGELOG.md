@@ -1,5 +1,15 @@
 # Changes
 
+## 1.0.5 — Smooth Pro Taskbar shape hotfix
+
+### English
+
+- Apply Taskbar geometry changes immediately, including `Square corners` and `Touch screen edges`.
+
+### Tiếng Việt
+
+- Áp dụng ngay thay đổi hình dáng Taskbar, bao gồm `Square corners` và `Touch screen edges`.
+
 ## 1.0.4 — Smooth Pro Taskbar shape update
 
 ### English

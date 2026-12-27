@@ -2314,7 +2314,7 @@ impl App {
         if screens_changed || was.bar.geometry != now.bar.geometry || was.bar.icon_size != now.bar.icon_size {
             self.reserve();
         }
-        if was.bar.geometry.shape != now.bar.geometry.shape {
+        if was.bar.geometry != now.bar.geometry {
             self.after(Tick::Restyle, 0);
         }
         if was.bar.buttons.zoom != now.bar.buttons.zoom
