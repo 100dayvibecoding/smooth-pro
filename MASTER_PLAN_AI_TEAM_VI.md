@@ -34,3 +34,6 @@ Mục tiêu tương thích Microsoft Defender với bảo vệ vẫn bật. Khô
 
 ## Báo cáo cuối
 Trình bày repo và nhánh, SHA gốc và SHA mới, bảng chức năng đã port, thay đổi trải nghiệm, danh sách test kèm kết quả thực tế, tình trạng Defender riêng theo từng file, hash artifact, rủi ro và blocker. Nêu rõ phần nào mới chỉ là kế hoạch, phần nào đã hoàn thành. Không dùng số vòng cố định làm lý do bỏ qua lỗi.
+
+## Kết quả kiểm tra ban đầu
+Smooth Pro đã có tiếng Việt trong crates/core/src/vi.txt. i18n.rs của hai dự án có SHA giống nhau, còn vi.txt khác nhau. Plus có crates/core/src/lunar.rs và cách xử lý Preedit/Commit/End trong crates/shell/src/input.rs khác Pro. Khi port IME cần đối chiếu cả platform, ô nhập liệu, tìm kiếm và event liên quan. Đây là khảo sát mã ban đầu, chưa xác nhận các tính năng bằng chạy thực tế trên Windows.
