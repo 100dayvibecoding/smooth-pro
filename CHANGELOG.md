@@ -1,5 +1,63 @@
 # Changes
 
+## 1.1.0 — Start folders, Taskbar controls and resource monitoring
+
+### English
+
+**[Download Smooth Pro 1.1.0 for Windows 11 x64 (MSI)](https://github.com/100dayvibecoding/smooth-pro/releases/download/v1.1.0/Smooth-Pro-1.1.0-x64.msi)**
+
+#### Start folders
+
+- Drag a pinned app between tiles to reorder it, or hold it over another app to create a folder. Rename with **F2**, move with **Ctrl + arrow keys**, open with **Enter** and return with **Esc**. On touchscreens, swipe to scroll and hold a pin before dragging.
+- Right-click a pin to move it into a folder, move it out or dissolve the folder. Search includes apps inside folders. Start follows Taskbar pins until your first edit and remembers an intentionally empty list.
+
+#### Taskbar and Bluetooth
+
+- Move, lock or hide the Resource cluster as one tile. It remembers your selected metrics and its position when you switch layouts or open a saved preset.
+- Taskbar dragging, arrow buttons and the right-click menu follow the same alignment rules. Per-screen selections now apply inside the cluster.
+- Each Bluetooth battery has its own icon and low-battery colour. In **Settings → System tray**, choose **Show first** for devices you want to keep visible. Click **+N** to see the others.
+- New profiles place Home and apps on the left, with CPU, RAM, Network, AI and music on the right when available. Taskbar space is reserved from the first run. You can enable startup on the welcome screen.
+
+#### Resources, AI limits and Diagnostics
+
+- Open a card in Resources for CPU, RAM, Disk, Network or AI details. Return with Back or Esc. Bluetooth in overflow opens the device list.
+- Sample only requested metrics, refresh disk space separately and list the busiest processes only in CPU and RAM details. Resume with fresh measurements after games.
+- Refresh an AI source directly on its card. See the source, age and estimated values after a reset. A slow custom source can finish independently.
+- Check Startup, screen scaling, Taskbar work areas and last readings under Settings → Diagnostics. Preview the summary before copying. The MSI edition links to GitHub Releases from About.
+
+#### Music and appearance
+
+- Choose Spotify or another player under **Settings → Widgets → Music** or below the album cover. Smooth Pro remembers the preference, follows Windows while the player is away and switches back when it returns.
+- Compare two built-in or saved presets in **Settings → Appearance → Presets**. Each screen shows how many app buttons fit, which widgets shrink and how many items move into the menu. Try either layout for 15 seconds and press **Esc** to revert.
+
+### Tiếng Việt
+
+**[Tải Smooth Pro 1.1.0 cho Windows 11 x64 (MSI)](https://github.com/100dayvibecoding/smooth-pro/releases/download/v1.1.0/Smooth-Pro-1.1.0-x64.msi)**
+
+#### Thư mục trong Start
+
+- Kéo app đã ghim vào giữa hai ô để đổi thứ tự hoặc giữ trên một app khác để tạo thư mục. Dùng **F2** để đổi tên, **Ctrl + phím mũi tên** để di chuyển, **Enter** để mở và **Esc** để quay lại. Trên màn hình cảm ứng, vuốt để cuộn và nhấn giữ trước khi kéo.
+- Nhấp chuột phải để chuyển app vào hoặc ra khỏi thư mục, hoặc giải tán thư mục. Search tìm được app bên trong thư mục. Start dùng danh sách ghim của Taskbar đến lần chỉnh đầu tiên và nhớ cả khi bạn bỏ ghim hết.
+
+#### Taskbar và Bluetooth
+
+- Di chuyển, khóa hoặc ẩn **Cụm tài nguyên** như một ô. Ứng dụng nhớ các chỉ số đã chọn và vị trí của cụm khi đổi bố cục hoặc mở preset đã lưu.
+- Kéo trên Taskbar, dùng mũi tên và menu chuột phải đều áp dụng cùng quy tắc căn lề. Tùy chọn từng màn hình áp dụng cho cả chỉ số trong cụm.
+- Mỗi thiết bị Bluetooth có icon riêng. Chỉ thiết bị sắp hết pin hiện màu đỏ. Vào **Cài đặt → System tray → Ưu tiên hiển thị** để ghim thiết bị, bấm **+N** để xem các thiết bị còn lại.
+- Với hồ sơ mới, Home và app nằm bên trái. CPU, RAM, Mạng, AI và Nhạc nằm bên phải khi có dữ liệu. **Giữ chỗ cho Taskbar** bật sẵn. Bạn có thể bật **Mở cùng Windows** trên màn chào.
+
+#### Tài nguyên, hạn mức AI và Chẩn đoán
+
+- Bấm từng thẻ trong Tài nguyên để xem chi tiết CPU, RAM, Disk, Mạng hoặc hạn mức AI. Dùng nút quay lại hoặc Esc để về bảng tổng. Bluetooth trong menu tràn mở danh sách thiết bị.
+- Chỉ lấy mẫu các chỉ số cần dùng, đọc dung lượng Disk theo lịch riêng và chỉ liệt kê tiến trình khi mở chi tiết CPU hoặc RAM. Lấy mẫu mới khi thoát game.
+- Làm mới từng nguồn ngay trên thẻ hạn mức AI. Xem nguồn, thời điểm đọc và giá trị ước tính sau khi reset. Nguồn tùy chỉnh chậm cập nhật độc lập.
+- Vào Cài đặt → Chẩn đoán để kiểm tra Startup, DPI, vùng giữ chỗ Taskbar và lần cập nhật gần nhất. Xem trước tóm tắt rồi sao chép. Bản MSI có nút mở GitHub Releases trong Giới thiệu.
+
+#### Nhạc và giao diện
+
+- Chọn Spotify hoặc trình phát khác tại **Cài đặt → Widget → Nhạc** hoặc ngay dưới ảnh bìa. Smooth Pro nhớ nguồn ưu tiên, tạm theo Windows khi nguồn đó đóng rồi tự chuyển lại khi nguồn xuất hiện.
+- So sánh hai preset có sẵn hoặc đã lưu trong **Cài đặt → Giao diện → Preset**. Xem số app vừa khung, widget bị thu gọn và số mục chuyển vào menu trên từng màn hình. Thử từng bố cục trong 15 giây và nhấn **Esc** để hoàn tác.
+
 ## 1.0.8 — AI limits, touch scrolling, startup, Taskbar space and Home popups
 
 ### English

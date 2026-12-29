@@ -281,6 +281,10 @@ impl Overlay {
             Edge::Top => (m.x, m.y, m.x + m.w, m.y + h),
         }
     }
+    pub fn reserved(&self) -> Option<bool> {
+        self.strip.as_ref()?.reserved(&self.m)
+    }
+
     pub fn forget_strip(&mut self) {
         self.strip = None;
     }
@@ -369,7 +373,7 @@ impl Overlay {
         self.backdrop(st, &places, motion)?;
         let drag = shown.held.as_ref().filter(|(monitor, _)| *monitor == self.m.id).map(|(_, d)| d);
         if let Some(d) = drag {
-            d.preview(&mut places, self.ctx.w);
+            layout::drag_preview(st, &sh, self.ctx, d, &mut places);
         }
         // Short alerts float above the row. They never participate in spacing or drag order.
         if st.home_popup() && panel.is_none() && menu.is_none() && !places.iter().any(|p| p.0 == Island::Pill) {

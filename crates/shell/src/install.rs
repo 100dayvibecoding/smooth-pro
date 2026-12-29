@@ -43,8 +43,9 @@ fn startup_link() -> windows::core::Result<PathBuf> {
 }
 const STARTUP_APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
 
-fn startup_disabled() -> bool {
-    util::reg_bytes(HKEY_CURRENT_USER, STARTUP_APPROVED, STARTUP_NAME).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0))
+pub fn startup_disabled() -> bool {
+    let (key, name) = if cfg!(feature = "msi") { (STARTUP_APPROVED, STARTUP_NAME) } else { (APPROVED, APP) };
+    util::reg_bytes(HKEY_CURRENT_USER, key, name).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0))
 }
 
 fn startup_args(link: &Path, program: &Path) -> Option<String> {
@@ -89,8 +90,7 @@ pub fn autostart() -> bool {
     if cfg!(feature = "msi") {
         return !startup_disabled() && startup_link().is_ok_and(|p| matches!(startup_args(&p, &exe()).as_deref(), Some("" | STARTUP)));
     }
-    let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
-    !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some()
+    !startup_disabled() && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some()
 }
 pub fn set_autostart(on: bool) -> Done {
     if cfg!(feature = "msi") {

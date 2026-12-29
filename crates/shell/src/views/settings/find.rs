@@ -19,6 +19,7 @@ fn results(query: &str) -> Vec<(Page, &'static str, Option<Island>)> {
     };
     use Page::*;
     for (p, name, keywords) in [
+        (Diagnostics, "Diagnostics", "chẩn đoán kiểm tra lỗi báo cáo startup taskbar build windows dpi status diagnostyka"),
         (Look, "Background opacity", "độ mờ trong suốt transparency kính nền alpha przezroczystość"),
         (Look, "Background colour", "màu nền color HEX tint"),
         (Look, "Wallpaper blur", "blur làm mờ kính live hình nền rozmycie"),
@@ -74,6 +75,7 @@ fn results(query: &str) -> Vec<(Page, &'static str, Option<Island>)> {
         (Home, "Show name in Home panel", "lời chào tên"),
         (Context, "Presentation mode", "trình chiếu chia sẻ riêng tư"),
         (Context, "Screens", "màn hình monitor"),
+        (Look, "Compare full presets", "so sánh mẫu giao diện màn hình preset preview"),
         (Context, "Automatic appearance", "quy tắc pin thay đổi giao diện ban đêm"),
         (General, "Language", "ngôn ngữ tiếng việt"),
         (General, "Start with Windows", "khởi động cùng windows tự chạy startup autostart"),
@@ -89,6 +91,7 @@ fn results(query: &str) -> Vec<(Page, &'static str, Option<Island>)> {
     ] {
         add(p, name, keywords, None);
     }
+    add(Widgets, "Preferred player", "spotify nhạc ưu tiên nguồn phát player", Some(Island::Media));
     for &i in widget::TILES {
         let extra = match i {
             Island::Disk => "disk drive ổ đĩa dung lượng",

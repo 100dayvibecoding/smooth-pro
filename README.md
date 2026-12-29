@@ -7,8 +7,8 @@
 Smooth Pro takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one native program
 written in Rust, drawn by the compositor that Windows itself uses. No browser engine, no background service, no account.
 
-> **State: 1.0, maintenance release.** Smooth Pro runs beside the normal taskbar with `smooth --try`
-> and includes configurable Game mode, Spotify media controls, Taskbar layout and appearance controls.
+> **Smooth Pro 1.1.0** adds Start folders, per-device Bluetooth batteries, resource details and preset comparison.
+> [Download the latest Windows 11 x64 MSI](https://github.com/100dayvibecoding/smooth-pro/releases/latest) · [Release notes](CHANGELOG.md)
 
 ## Smooth Pro / Smooth Pro (English first)
 
@@ -20,6 +20,8 @@ Smooth Pro is a community modification of [Smooth by fursonek](https://github.co
 **Modified project:** Smooth Pro, released under the applicable terms of the upstream GPL-3.0 project.
 
 ### Tiếng Việt
+
+**Smooth Pro 1.1.0** bổ sung thư mục trong Start, pin riêng cho từng thiết bị Bluetooth, chi tiết tài nguyên và so sánh preset. [Tải MSI cho Windows 11 x64](https://github.com/100dayvibecoding/smooth-pro/releases/latest) · [Ghi chú cập nhật](CHANGELOG.md)
 
 Smooth Pro là bản mod cộng đồng dựa trên [Smooth của fursonek](https://github.com/fursonek/smooth). Dự án giữ hướng tiếp cận native Windows của bản gốc và mở rộng các tùy chọn Taskbar, Home, appearance, widget, system tray, profile trình duyệt, folder icon, preset, context rule và cài đặt MSI.
 

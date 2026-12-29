@@ -4,6 +4,7 @@ use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
+use smooth_core::bluetooth::Device;
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Ai, BluetoothIcon, Count, Detail, DiskShows, Gauge, HomeIdle, HomeMode, Indicator, Island, Rate, WidgetAction};
 use smooth_core::date::{countdown, minutes, span, Date};
@@ -84,12 +85,12 @@ pub fn draw(ui: &mut Ui, i: Island) {
         let a = ui.p.area();
         let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
         s.alt = Act::Open(What::Menu(Menu::Tile(i)));
-        s.detail = detail(st, i);
+        s.detail = detail(st, ctx.monitor, i);
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Include the selected model and period even when the tile only shows a percentage.
         s.tip = match i {
-            Island::Ai => Some(s.detail.clone()),
-            Island::Memory if st.cluster_ai() => Some(ai_detail(st)),
+            Island::Ai | Island::Bluetooth => Some(s.detail.clone()),
+            Island::Memory if st.cluster_ai(ctx.monitor) => Some(ai_detail(st)),
             _ => None,
         }
         .filter(|s| !s.is_empty());
@@ -114,18 +115,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         let room = ui.p.area();
         let natural = size(st, sh, ctx, i).0;
         if natural > room.w + 0.5 {
-            let glyph = match i {
-                Island::Network => g::NETWORK,
-                Island::Bluetooth => g::BLUETOOTH,
-                Island::Memory => g::MEMORY,
-                Island::Cpu => g::CPU,
-                Island::Ai => g::BOLT,
-                Island::Disk => g::DISK,
-                Island::ScreenTime => g::TIMER,
-                Island::Github => g::CODE,
-                _ => g::PICTURE,
-            };
-            ui.p.icon(glyph, room, 16.0, c.accent);
+            ui.p.icon(super::settings::tile(i).0, room, 16.0, c.accent);
             if let Some(s) = ui.out.spots.last_mut() {
                 s.tip = Some(format!("{}  {}", s.label, s.detail));
             }
@@ -137,10 +127,10 @@ pub fn draw(ui: &mut Ui, i: Island) {
 }
 
 /// What an island says, in words.
-fn detail(st: &State, i: Island) -> String {
+fn detail(st: &State, monitor: isize, i: Island) -> String {
     let s = &st.stats;
     match i {
-        Island::Memory if st.cfg.bar.resource_cluster => resource_detail(st),
+        Island::Memory if st.cfg.bar.resource_cluster => resource_detail(st, monitor),
         Island::Memory if s.mem_total > 0 => format!("{}, {}", percent(s.mem_used as f32 / s.mem_total as f32), bytes(s.mem_used)),
         Island::Cpu => percent(s.cpu),
         Island::Disk => st.disk().map_or_else(
@@ -157,6 +147,7 @@ fn detail(st: &State, i: Island) -> String {
             format!("{} {}, {} {}", tr("Download"), rate(down, u), tr("Upload"), rate(up, u))
         }
         Island::Bluetooth => bluetooth_detail(st),
+        Island::Media => st.track.as_ref().map(|track| track.title.clone()).unwrap_or_default(),
         Island::Ai => ai_detail(st),
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
         _ => String::new(),
@@ -197,6 +188,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         }),
         Island::Media => w("Music"),
         Island::Timer => w("Timer"),
+        Island::Memory if st.cfg.bar.resource_cluster => w("Resource cluster"),
         Island::Memory => w("Memory"),
         Island::Cpu => w("Processor"),
         Island::Disk => w("Disks"),
@@ -217,11 +209,20 @@ pub(crate) fn on_bar(st: &State) -> impl Iterator<Item = (&smooth_core::usage::P
     st.accounts.iter().zip(seats).filter(|x| x.1 == smooth_core::config::Seat::Bar).filter_map(move |(p, _)| Some((p, p.on_bar(&st.cfg.ai, now)?)))
 }
 
+pub(super) fn quota_number(ai: &Ai, window: &smooth_core::usage::Window, now: i64) -> String {
+    let value = percent(ai.shown(window.used / 100.0));
+    if window.estimated(now) {
+        format!("≈{value}")
+    } else {
+        value
+    }
+}
+
 pub(super) fn ai_detail(st: &State) -> String {
     let all: Vec<_> = on_bar(st)
         .map(|(p, w)| {
             let name = if w.label.is_empty() { p.name.clone() } else { format!("{} ({})", p.name, w.label) };
-            format!("{name} {}", percent(st.cfg.ai.shown(w.used / 100.0)))
+            format!("{name} {}", quota_number(&st.cfg.ai, &w, utc(st)))
         })
         .collect();
     let what = if st.cfg.ai.count == Count::Left && !all.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
@@ -513,13 +514,13 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     };
     f.gap(left);
     match i {
-        Island::Memory if st.cfg.bar.resource_cluster => resource_cluster(f, st),
+        Island::Memory if st.cfg.bar.resource_cluster => resource_cluster(f, st, ctx.monitor),
         Island::Memory | Island::Cpu => usage(f, st, i == Island::Cpu),
         Island::Media => player(f, st),
         Island::Timer => timer_tile(f, st),
         Island::Disk => storage(f, st),
         Island::Network => traffic(f, st),
-        Island::Bluetooth => bluetooth(f, st),
+        Island::Bluetooth => bluetooth(f, st, ctx, false),
         Island::Ai => ai_limits(f, st, false),
         Island::Github => {
             let today = st.github.iter().find(|d| d.0 == day).map_or(0, |d| d.2);
@@ -566,10 +567,6 @@ fn divider(f: &mut Flow, dense: bool) {
     f.add(width, |ui, r| ui.p.fill(rect(r.cx(), r.y + 9.0, 1.0, r.h - 18.0), 0.5, c.line.alpha(0.7)));
 }
 
-fn bluetooth_devices(st: &State) -> impl Iterator<Item = &smooth_platform::net::Bluetooth> {
-    st.net.devices.iter().filter(|d| d.connected && d.battery.is_some())
-}
-
 fn automatic_bluetooth_glyph(name: &str) -> char {
     let name = name.to_lowercase();
     if ["mouse", "chuột", "trackball", "mx master", "m720", "m185", "arc touch"].iter().any(|word| name.contains(word)) {
@@ -589,9 +586,9 @@ fn automatic_bluetooth_glyph(name: &str) -> char {
     }
 }
 
-pub(crate) fn bluetooth_glyph_for(st: &State, name: &str) -> char {
-    let icon = st.cfg.bluetooth.devices.get(name).map_or(BluetoothIcon::Auto, |v| v.icon);
-    bluetooth_glyph_with(name, icon)
+pub(crate) fn bluetooth_glyph_for(st: &State, device: &Device) -> char {
+    let icon = st.cfg.bluetooth.devices.get(&device.id).map_or(BluetoothIcon::Auto, |v| v.icon);
+    bluetooth_glyph_with(&device.name, icon)
 }
 
 fn bluetooth_glyph_with(name: &str, icon: BluetoothIcon) -> char {
@@ -607,28 +604,48 @@ fn bluetooth_glyph_with(name: &str, icon: BluetoothIcon) -> char {
     }
 }
 
-pub(crate) fn bluetooth_label(st: &State, name: &str) -> String {
-    st.cfg.bluetooth.devices.get(name).and_then(|v| (!v.label.is_empty()).then_some(v.label.clone())).unwrap_or_else(|| name.to_owned())
+pub(crate) fn bluetooth_label<'a>(st: &'a State, device: &'a Device) -> &'a str {
+    st.cfg.bluetooth.devices.get(&device.id).filter(|v| !v.label.is_empty()).map_or(&device.name, |v| &v.label)
 }
 
 fn bluetooth_detail(st: &State) -> String {
-    bluetooth_devices(st).filter_map(|d| d.battery.map(|b| format!("{} {}%", bluetooth_label(st, &d.name), b))).collect::<Vec<_>>().join(", ")
+    st.cfg.bluetooth.readings(&st.net.devices).iter().filter_map(|d| d.battery.map(|b| format!("{} {}%", bluetooth_label(st, d), b))).collect::<Vec<_>>().join(", ")
 }
 
-fn bluetooth(f: &mut Flow, st: &State) {
-    let c = f.c;
-    let devices: Vec<_> = bluetooth_devices(st).collect();
-    let low = devices.iter().filter_map(|d| d.battery).min().is_some_and(|b| b <= 15);
-    for (n, device) in devices.iter().enumerate() {
-        if n > 0 {
-            f.gap(5.0);
-            f.text("·", 12.0, 400, c.faint);
-            f.gap(5.0);
+pub(super) fn bluetooth(f: &mut Flow, st: &State, ctx: Ctx, tray: bool) {
+    let devices = st.cfg.bluetooth.readings(&st.net.devices);
+    let limit = if ctx.w < 900.0 {
+        1
+    } else if ctx.w < 1250.0 {
+        2
+    } else {
+        3
+    };
+    let width = f.sh.measure("100%", 12.0, 600, None).0.ceil() + 23.0;
+    let open = || Act::Toggle(What::Quick(Quick::Bluetooth));
+    for (index, device) in devices.iter().take(limit).enumerate() {
+        let Some(level) = device.battery else { continue };
+        if index > 0 {
+            f.gap(4.0);
         }
-        f.icon(bluetooth_glyph_for(st, &device.name), 15.0, if low { c.bad } else { c.dim });
-        f.gap(3.0);
-        let level = format!("{}%", device.battery.unwrap_or_default());
-        f.sized(&level, "100%", 12.5, 600, if low { c.bad } else { c.text });
+        f.add(width, |ui, mut r| {
+            let text = format!("{level}%");
+            if tray {
+                super::system_tray::button(ui, r, bluetooth_label(st, device), &text, open(), Menu::Network);
+            }
+            let color = if device.low() { ui.c.bad } else { ui.c.text };
+            ui.p.icon(bluetooth_glyph_for(st, device), r.cut_left(19.0), 15.0, if device.low() { color } else { ui.c.dim });
+            ui.center(&text, r, 12.0, 600, color);
+        });
+    }
+    if devices.len() > limit {
+        let count = format!("+{}", devices.len() - limit);
+        f.add(f.sh.measure(&count, 12.0, 600, None).0.ceil() + 12.0, |ui, r| {
+            if tray {
+                super::system_tray::button(ui, r, tr("Bluetooth batteries"), &bluetooth_detail(st), open(), Menu::Network);
+            }
+            ui.center(&count, r, 12.0, 600, ui.c.dim);
+        });
     }
 }
 
@@ -683,7 +700,8 @@ fn ai_limits(f: &mut Flow, st: &State, cluster: bool) {
             f.text(&p.name, 12.5, 400, c.dim);
             f.gap(gap);
         }
-        f.sized(&percent(shown), "100%", 12.5, 600, if v > 0.8 { colour } else { c.text });
+        let value = quota_number(cfg, &w, utc(st));
+        f.sized(&value, if w.estimated(utc(st)) { "≈100%" } else { "100%" }, 12.5, 600, if v > 0.8 { colour } else { c.text });
         let left = w.resets_at - utc(st);
         if st.cfg.bar.widgets.reset_time && left > 0 {
             f.gap(gap);
@@ -692,24 +710,24 @@ fn ai_limits(f: &mut Flow, st: &State, cluster: bool) {
     }
 }
 
-fn resource_cluster(f: &mut Flow, st: &State) {
+fn resource_cluster(f: &mut Flow, st: &State, monitor: isize) {
     let c = f.c;
     let dense = st.cfg.bar.compact_widgets;
     let metric_gap = if dense { 2.0 } else { 4.0 };
     let ram = st.stats.mem_used as f32 / st.stats.mem_total.max(1) as f32;
     let mut has_previous = false;
-    if st.cfg.bar.resource_shows(Island::Cpu) {
+    if st.metric_on(monitor, Island::Cpu) {
         compact_metric(f, &percent(st.stats.cpu), g::CPU, st.stats.cpu, load_color(&c, st.stats.cpu), dense);
         has_previous = true;
     }
-    if st.cfg.bar.resource_shows(Island::Memory) {
+    if st.metric_on(monitor, Island::Memory) {
         if has_previous {
             divider(f, dense);
         }
         compact_metric(f, &percent(ram), g::MEMORY, ram, load_color(&c, ram), dense);
         has_previous = true;
     }
-    if st.cfg.bar.resource_shows(Island::Disk) {
+    if st.metric_on(monitor, Island::Disk) {
         if has_previous {
             divider(f, dense);
         }
@@ -724,7 +742,7 @@ fn resource_cluster(f: &mut Flow, st: &State) {
         }
         has_previous = true;
     }
-    if st.cfg.bar.resource_shows(Island::Network) {
+    if st.metric_on(monitor, Island::Network) {
         if has_previous {
             divider(f, dense);
         }
@@ -738,7 +756,7 @@ fn resource_cluster(f: &mut Flow, st: &State) {
         f.sized(&speed(up), "888 KB/s", 11.5, 400, c.text);
         has_previous = true;
     }
-    if st.cluster_ai() {
+    if st.cluster_ai(monitor) {
         if has_previous {
             divider(f, dense);
         }
@@ -746,24 +764,24 @@ fn resource_cluster(f: &mut Flow, st: &State) {
     }
 }
 
-fn resource_detail(st: &State) -> String {
+fn resource_detail(st: &State, monitor: isize) -> String {
     let ram = st.stats.mem_used as f32 / st.stats.mem_total.max(1) as f32;
     let (down, up) = st.network_rate();
     let mut parts = Vec::new();
-    if st.cfg.bar.resource_shows(Island::Cpu) {
+    if st.metric_on(monitor, Island::Cpu) {
         parts.push(format!("CPU {}", percent(st.stats.cpu)));
     }
-    if st.cfg.bar.resource_shows(Island::Memory) {
+    if st.metric_on(monitor, Island::Memory) {
         parts.push(format!("RAM {}", percent(ram)));
     }
-    if st.cfg.bar.resource_shows(Island::Disk) {
+    if st.metric_on(monitor, Island::Disk) {
         let disk = st.disk().map_or_else(|| "—".into(), |d| bytes(d.free));
         parts.push(format!("Disk {disk}"));
     }
-    if st.cfg.bar.resource_shows(Island::Network) {
+    if st.metric_on(monitor, Island::Network) {
         parts.push(format!("↓ {}, ↑ {}", speed(down), speed(up)));
     }
-    if st.cluster_ai() {
+    if st.cluster_ai(monitor) {
         let ai = ai_detail(st);
         if !ai.is_empty() {
             parts.push(ai);

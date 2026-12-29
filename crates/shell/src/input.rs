@@ -1,4 +1,5 @@
 //! Mouse, touch and keyboard input.
+mod start;
 use crate::acts::At;
 use crate::app::{App, Tick};
 use crate::overlay::{Cargo, Panel, Side, Slot};
@@ -49,6 +50,7 @@ pub enum Grab {
     Island,
     /// Moving a whole tile by its row in Settings.
     Row(Island, isize),
+    Start(start::Gesture),
     Tray {
         key: String,
         opened: bool,
@@ -88,6 +90,7 @@ impl App {
             Ev::Lost if !win::captured() => self.let_go(),
             Ev::Wheel(h, d, x, y) => self.wheel(h, d, x, y),
             Ev::Pan(h, pan) => self.pan(h, pan),
+            Ev::StartTouch(h, phase, x, y) => self.start_touch(h, phase, x, y),
             Ev::Key(k) => self.key_down(k),
             Ev::Char(c) => self.typed(c),
             Ev::Ime { composition, result } => self.ime(composition, result),
@@ -226,6 +229,11 @@ impl App {
             }
             Grab::App { .. } => self.drag_app(n, x),
             Grab::Row(item, _) => self.drag_row(n, *item, x, y),
+            Grab::Start(g) => {
+                if !g.touch {
+                    self.move_start(n, (x, y), false);
+                }
+            }
             Grab::Island => {
                 if util::pressed(VK_ESCAPE) {
                     win::capture(None);
@@ -250,6 +258,9 @@ impl App {
 
     /// A non-activating bar can miss mouse messages in a gap even before the first move.
     pub fn track_tile_drag(&mut self) {
+        if matches!(self.grab, Grab::Start(_)) {
+            return self.tick_start();
+        }
         if let Grab::Row(item, win) = self.grab {
             return self.scroll_rows(item, win);
         }
@@ -491,7 +502,7 @@ impl App {
 
     fn press(&mut self, h: isize, button: Button, x: i32, y: i32) {
         let Some(n) = self.index(h) else { return };
-        if matches!(self.grab, Grab::Window | Grab::Island | Grab::Row(..)) {
+        if matches!(self.grab, Grab::Window | Grab::Island | Grab::Row(..) | Grab::Start(_)) {
             // Any other button means "never mind".
             win::capture(None);
             return self.let_go();
@@ -536,6 +547,9 @@ impl App {
             self.keep_open(h);
         }
         win::capture(Some(h));
+        if button == Button::Left && self.st.ime.is_empty() && matches!(spot.act, Act::Start(crate::start::Command::Visit(_))) && matches!(place, Place::Body(_)) {
+            return self.start_press(n, slot, (x, y), false);
+        }
         self.grab = match (&spot.act, button) {
             (Act::Slide(s), Button::Left) => {
                 self.set_field(None);
@@ -593,6 +607,17 @@ impl App {
 
     fn release(&mut self, h: isize, button: Button, x: i32, y: i32) {
         let Some(n) = self.index(h) else { return };
+        if let Grab::Start(g) = &self.grab {
+            if !g.touch {
+                win::capture(None);
+                if button == Button::Left {
+                    self.release_start(n, self.screens[n].point(x, y));
+                } else {
+                    self.let_go();
+                }
+            }
+            return;
+        }
         // A fast drag may arrive as a press and a release without a mouse move in between.
         if matches!(self.grab, Grab::Window) || (button == Button::Left && self.pressed_tile() == Some(h)) {
             self.moved(h, x, y);
@@ -684,7 +709,7 @@ impl App {
                 self.st.arranging = None;
                 if button == Button::Left && win == h {
                     if let Some((target, _)) = self.row_at(n, x, y) {
-                        self.set(|c| c.bar.move_to(item, target));
+                        self.set(|c| c.move_tile(item, target));
                     }
                 }
                 self.dirty |= topic::VIEW;
@@ -695,7 +720,9 @@ impl App {
                         drag.move_pointer(x);
                         let (item, target) = (drag.item(), drag.target());
                         if item != target {
-                            self.set(|c| c.bar.move_to(item, target));
+                            let pinned = self.st.tray_right(monitor);
+                            let alignment = self.st.alignment(monitor);
+                            self.set(|c| c.move_tile_on(item, target, pinned, alignment));
                         }
                     }
                 }
@@ -717,6 +744,7 @@ impl App {
         self.cancel(Tick::TileDrag);
         match std::mem::replace(&mut self.grab, Grab::None) {
             Grab::None | Grab::Desktop => {}
+            Grab::Start(g) => self.cancel_start(g),
             Grab::Press { win, slot, place, .. } => {
                 if let Some(n) = self.index(win) {
                     self.squeeze(n, slot, false);
@@ -937,6 +965,7 @@ impl App {
             self.hide_tip();
         }
         let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.pan(cx, &s.what, pan));
+        win::set_start_area(self.start_area());
         if pan.end {
             crate::uia::publish(self);
         }
@@ -981,6 +1010,10 @@ impl App {
             let what = s.what.clone();
             s.page.scroll(cx, &what, -delta as f32 / 120.0 * NOTCH)
         });
+        win::set_start_area(self.start_area());
+        if matches!(self.grab, Grab::Start(_)) {
+            return self.move_start(n, (x, y), false);
+        }
         if let Grab::Row(item, win) = self.grab {
             if win == h {
                 self.drag_row(n, item, x, y);
@@ -1014,6 +1047,7 @@ impl App {
     /// The field that has the caret when nothing else does.
     fn home_field(&self) -> Option<Field> {
         match self.panel()? {
+            What::Start if self.st.start.renaming => Some(Field::StartFolder),
             What::Start => Some(Field::Search),
             What::Widget(Island::Apps) => Some(Field::FindApp),
             What::Clips => Some(Field::Clips),
@@ -1034,8 +1068,8 @@ impl App {
                     .net
                     .devices
                     .iter()
-                    .find(|d| bluetooth_key(&d.name) == key)
-                    .map(|d| self.st.cfg.bluetooth.devices.get(&d.name).filter(|v| !v.label.is_empty()).map_or_else(|| d.name.clone(), |v| v.label.clone()))
+                    .find(|d| bluetooth_key(&d.id) == key)
+                    .map(|d| self.st.cfg.bluetooth.devices.get(&d.id).filter(|v| !v.label.is_empty()).map_or_else(|| d.name.clone(), |v| v.label.clone()))
                     .unwrap_or_default();
                 self.st.drafts.insert(f, smooth_core::edit::TextBox::new(&value));
             } else if let Field::DisplayColor(id) = f {
@@ -1089,7 +1123,7 @@ impl App {
         self.st.drafts[&f].text != before
     }
     pub fn typed(&mut self, c: char) {
-        if c.is_control() || win::held(VK_CONTROL) && !win::held(VK_MENU) {
+        if matches!(self.grab, Grab::Start(_)) || c.is_control() || win::held(VK_CONTROL) && !win::held(VK_MENU) {
             return;
         }
         if self.shown.menu.is_some() {
@@ -1107,7 +1141,7 @@ impl App {
     }
     /// Apply text committed by Windows and keep unfinished IME text visible in the field.
     fn ime(&mut self, composition: String, result: String) {
-        if self.shown.menu.is_some() {
+        if self.shown.menu.is_some() || matches!(self.grab, Grab::Start(_)) {
             return;
         }
         if self.st.field.is_none() {
@@ -1141,7 +1175,7 @@ impl App {
 
     fn key_down(&mut self, k: u16) {
         let k = VIRTUAL_KEY(k);
-        if k == VK_ESCAPE && (matches!(self.grab, Grab::App { .. } | Grab::Tray { .. } | Grab::Island | Grab::Row(..)) || self.pressed_tile().is_some()) {
+        if k == VK_ESCAPE && (matches!(self.grab, Grab::App { .. } | Grab::Tray { .. } | Grab::Island | Grab::Row(..) | Grab::Start(_)) || self.pressed_tile().is_some()) {
             win::capture(None);
             return self.let_go();
         }
@@ -1153,6 +1187,9 @@ impl App {
         if self.shown.panel.is_none() && self.shown.menu.is_none() {
             return;
         }
+        if matches!(self.grab, Grab::Start(_)) || self.start_key(k, ctrl) {
+            return;
+        }
         let menu = self.shown.menu.is_some();
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
         match k {
@@ -1162,6 +1199,9 @@ impl App {
                 return;
             }
             VK_ESCAPE if menu => return self.close_menu(),
+            VK_ESCAPE if matches!(self.panel(), Some(What::ResourceDetail(_))) => {
+                return self.open(What::Widget(Island::Memory), None, None);
+            }
             VK_F if ctrl && matches!(self.panel(), Some(What::Settings(_))) => {
                 self.show_focus(None);
                 self.set_field(Some(Field::FindSetting));
@@ -1333,6 +1373,11 @@ impl App {
         let Some(n) = self.index(w) else { return };
         let Some((s, r)) = self.screens[n].spot(slot, p).map(|(s, r)| (s.clone(), r)) else { return };
         // Shift+F10 opens the normal menu, never the Shift+right click action (End task).
+        if menu {
+            if let Act::Start(crate::start::Command::Visit(key)) = &s.act {
+                self.st.start.focus = Some(key.clone());
+            }
+        }
         let act = if menu { s.alt } else { s.act };
         let (x, y) = if matches!(act, Act::Tray(_) | Act::TrayMenu(_)) { r.center_point() } else { (r.x, r.bottom()) };
         self.act(act, At { monitor: self.screens[n].m.id, slot, from: r, x, y });
@@ -1369,6 +1414,7 @@ impl App {
         if self.hover.is_some_and(|h| swapped.contains(&(h.0, h.1))) {
             self.hover = None;
         }
+        self.restore_start_focus();
         if std::mem::take(&mut self.focus_tray) && matches!(self.panel(), Some(What::Quick(Quick::Main) | What::Overflow)) && self.shown.menu.is_none() {
             if let Some((n, slot)) = self.front() {
                 let p = self.screens[n].surface(slot).and_then(|s| first_tray(s.page.order().into_iter().filter_map(|p| Some((p, &s.page.spot(p)?.act)))));

@@ -67,7 +67,7 @@ pub fn with_app(st: &State, id: &str) -> [Vec<(char, &'static str, Act)>; 3] {
         run.push((g::SETTINGS, tr("App settings"), Act::Url(format!("ms-settings:appsfeatures-app?{family}"))));
     }
     let mut v = vec![];
-    let start = crate::views::start::pinned(st).iter().any(|p| p == id);
+    let start = st.start_contains(id);
     v.push(if start { (g::UNPIN, tr("Unpin from Start"), Act::StartPin(id.into(), false)) } else { (g::PIN, tr("Pin to Start"), Act::StartPin(id.into(), true)) });
     let bar = st.pins().iter().any(|p| p == id);
     v.push(if bar { (g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.into())) } else { (g::PIN, tr("Pin to the bar"), Act::Pin(id.into())) });
@@ -124,6 +124,12 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             // Something already open or pinned is more likely to be meant.
             let known = st.tasks.iter().any(|t| t.id == a.id) as i32 * 25;
             v.push(app_hit(st, &a.id, s + known));
+        }
+    }
+    // Pinned paths and shortcuts may be absent from the Windows app index.
+    for id in st.start_pins().apps().filter(|id| st.app(id).is_none()) {
+        if let Some(score) = search::score(q, &st.app_name(id)) {
+            v.push(app_hit(st, id, score + 25));
         }
     }
     let commands = [
@@ -222,10 +228,24 @@ mod tests {
         st.results = results(&st, "notep");
         let can = |st: &State, on: bool| st.results[0].more.iter().any(|m| matches!(&m.2, Act::StartPin(id, x) if id == "notepad" && *x == on));
         assert!(can(&st, true) && !can(&st, false));
-        st.cfg.bar.start_pins = Some(vec!["notepad".into()]);
+        st.cfg.bar.start_pins = Some(smooth_core::start::Pins::from_taskbar(&["notepad".into()]));
         pins_changed(&mut st);
         assert!(can(&st, false) && !can(&st, true));
         assert!(st.results.iter().filter(|h| !matches!(h.act, Act::Launch(_))).all(|h| h.more.is_empty()));
+    }
+    #[test]
+    fn start_folder_members_are_searchable_once_even_outside_the_index() {
+        let mut st = state();
+        let app = r"C:\Portable\Sketch.exe";
+        let mut pins = smooth_core::start::Pins::from_taskbar(&["notepad".into(), app.into()]);
+        pins.create("notepad", Some(app), "Thiết kế").unwrap();
+        st.cfg.bar.start_pins = Some(pins);
+        for (query, id) in [("notep", "notepad"), ("sketch", app)] {
+            let hits = results(&st, query);
+            let apps: Vec<_> = hits.iter().filter(|h| matches!(&h.act, Act::Launch(key) if key == id)).collect();
+            assert_eq!(apps.len(), 1);
+            assert!(apps[0].more.iter().any(|m| matches!(&m.2, Act::StartPin(k, false) if k == id)));
+        }
     }
     #[test]
     fn an_app_can_be_found_and_removed() {

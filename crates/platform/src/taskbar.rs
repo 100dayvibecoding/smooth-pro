@@ -240,6 +240,17 @@ impl Strip {
         self.place(wanted, first);
     }
 
+    /// Check the actual work area, independently of whether the request succeeded.
+    pub fn reserved(&self, m: &crate::util::Monitor) -> Option<bool> {
+        let wanted = self.wanted?;
+        let screen = RECT { left: m.x, top: m.y, right: m.x + m.w, bottom: m.y + m.h };
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !unsafe { GetMonitorInfoW(HMONITOR(m.id as _), &mut info) }.as_bool() || info.rcMonitor != screen {
+            return None;
+        }
+        Some(wanted.reserved(info.rcWork))
+    }
+
     /// Explorer can forget an appbar or reset rcWork after accepting ABM_SETPOS.
     /// Returns true just once when a new reservation has settled.
     pub fn check(&mut self, m: &crate::util::Monitor) -> bool {
@@ -247,12 +258,8 @@ impl Strip {
         if self.pending.load(SeqCst) || self.check_at.is_some_and(|t| t > Instant::now()) {
             return false;
         }
-        let screen = RECT { left: m.x, top: m.y, right: m.x + m.w, bottom: m.y + m.h };
-        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if !unsafe { GetMonitorInfoW(HMONITOR(m.id as _), &mut info) }.as_bool() || info.rcMonitor != screen {
-            return false;
-        }
-        if wanted.reserved(info.rcWork) {
+        let Some(reserved) = self.reserved(m) else { return false };
+        if reserved {
             self.retries = 0;
             return self.check_at.take().is_some();
         }

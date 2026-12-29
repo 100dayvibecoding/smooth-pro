@@ -5,7 +5,7 @@ use crate::overlay::{grows_from, panel_owner, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
-use smooth_core::config::{BluetoothIcon, ClickAction, Island};
+use smooth_core::config::{ClickAction, Island};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
@@ -39,7 +39,7 @@ impl App {
             Act::Design(cmd) => self.design(cmd, at.monitor),
             Act::Arrange(i) => {
                 if let Some((from, _)) = selected {
-                    self.set(|c| c.bar.move_to(from, i));
+                    self.set(|c| c.move_tile(from, i));
                 } else {
                     self.st.arranging = Some((i, i));
                     self.dirty |= topic::VIEW;
@@ -49,8 +49,10 @@ impl App {
                 let Some(screen) = self.screen(at.monitor) else { return };
                 let row: Vec<_> = screen.bar.iter().map(|(i, s)| (*i, s.rect)).collect();
                 let cfg = &self.st.cfg;
-                if let Some(target) = smooth_core::layout::balance_target(&row, cfg.bar.spacing as f32, cfg.tray.align_right) {
-                    self.set(|c| c.bar.move_to(Island::Apps, target));
+                if let Some(target) = smooth_core::layout::balance_target(&row, cfg.bar.spacing as f32, self.st.tray_right(at.monitor)) {
+                    let pinned = self.st.tray_right(at.monitor);
+                    let alignment = self.st.alignment(at.monitor);
+                    self.set(|c| c.move_tile_on(Island::Apps, target, pinned, alignment));
                 }
             }
             Act::None | Act::Slide(_) => {}
@@ -115,13 +117,9 @@ impl App {
                 self.set(|c| c.bar.pins = Some(v));
             }
             Act::StartPin(id, on) => {
-                let mut v = crate::views::start::pinned(&self.st);
-                v.retain(|p| *p != id);
-                if on {
-                    v.push(id);
-                }
-                self.set(|c| c.bar.start_pins = Some(v));
+                self.edit_start(|pins| pins.pin(&id, on));
             }
+            Act::Start(cmd) => self.start_command(cmd),
             Act::Uninstall(id) => {
                 self.expect();
                 self.close(false);
@@ -318,10 +316,10 @@ impl App {
             Act::RefreshWifi => self.after(Tick::Rescan, 0),
             Act::Bluetooth(on) => {
                 self.st.net.bluetooth = Some(on);
-                let _ = self.to.net.send(net::Cmd::BluetoothPower(on));
-                if on && (self.st.cfg.tray.bluetooth || self.st.cfg.bar.shows(Island::Bluetooth)) {
-                    let _ = self.to.net.send(net::Cmd::Devices);
-                }
+                self.st.net.radio_request = self.st.net.radio_request.wrapping_add(1);
+                self.st.net.devices.clear();
+                self.st.net.devices_complete = false;
+                let _ = self.to.net.send(net::Cmd::BluetoothPower(on, self.st.net.radio_request));
                 self.dirty |= topic::NET;
             }
             Act::Connect(ssid, ask) => {
@@ -458,6 +456,7 @@ impl App {
                     self.st.color_fields();
                 }
             }
+            Act::RefreshDiagnostics => self.refresh_diagnostics(),
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());
@@ -474,10 +473,8 @@ impl App {
                 self.after(Tick::Claude, 0);
             }
             Act::RefreshClaude => self.after(Tick::Claude, 0),
-            Act::RefreshAi => {
-                self.after(Tick::Claude, 0);
-                self.refresh_antigravity(true);
-            }
+            Act::RefreshAi => self.refresh_limits(true),
+            Act::RefreshPlan(id) => self.refresh_plan(&id),
             Act::RefreshAntigravity => self.refresh_antigravity(true),
             Act::LookForUpdate => self.look_for_update(),
             Act::Update => {
@@ -557,7 +554,7 @@ impl App {
         self.poke(id, Poke::Hop(STEP));
         wins::activate(w);
     }
-    fn launch(&mut self, id: String, admin: bool) {
+    pub(crate) fn launch(&mut self, id: String, admin: bool) {
         let Some(target) = self.st.target(&id) else {
             self.say(tr("Profile shortcut"), tr("Choose a shortcut for this profile."));
             return;
@@ -644,6 +641,7 @@ impl App {
                 }
             }
             Field::Search | Field::Filter | Field::Clips => {}
+            Field::StartFolder => self.start_command(crate::start::Command::SaveName),
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 let Some(e) = quickadd::parse(&text, today) else { return };
@@ -802,24 +800,12 @@ impl App {
                 self.set(|c| c.feeds.github = name)
             }
             Field::BluetoothName(key) => {
-                let Some(name) = self.st.net.devices.iter().find(|d| bluetooth_key(&d.name) == key).map(|d| d.name.clone()) else {
+                let Some(id) = self.st.net.devices.iter().find(|d| bluetooth_key(&d.id) == key).map(|d| d.id.clone()) else {
                     self.st.drafts.remove(&f);
                     return;
                 };
                 let label = t.chars().filter(|c| !c.is_control()).take(40).collect::<String>();
-                self.set(|c| {
-                    if label.is_empty() {
-                        let remove = c.bluetooth.devices.get_mut(&name).is_some_and(|v| {
-                            v.label.clear();
-                            v.icon == BluetoothIcon::Auto
-                        });
-                        if remove {
-                            c.bluetooth.devices.remove(&name);
-                        }
-                    } else {
-                        c.bluetooth.devices.entry(name).or_default().label = label;
-                    }
-                });
+                self.set(|c| c.bluetooth.edit(&id, |v| v.label = label));
                 self.st.drafts.remove(&f);
             }
             _ => {}

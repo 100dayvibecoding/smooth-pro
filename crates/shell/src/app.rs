@@ -15,6 +15,7 @@ use smooth_core::config::{Agents, Config, Edge, Hide, Island, Lang, MotionSpeed,
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::release::{Memory, News, Version};
+use smooth_core::sampling::Demand;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
 use smooth_core::tray_menu::{self, Foreground, MenuFocus};
@@ -139,7 +140,7 @@ pub struct Services {
     pub net: Sender<net::Cmd>,
     pub notes: Sender<notify::Cmd>,
     pub light: Sender<power::Cmd>,
-    pub stats: Sender<(Option<bool>, String)>,
+    pub stats: Sender<jobs::StatsRequest>,
     pub clips: Sender<()>,
     pub loader: Loader,
 }
@@ -174,9 +175,10 @@ pub struct App {
     lister: wins::Lister,
     walls: crate::style::Wallpapers,
     wall_request: u64,
-    limits_request: u64,
+    stats_epoch: u64,
+    stats_need: Demand,
+    stats_interval: u64,
     claude_request: u64,
-    file_accounts: Vec<usage::Plan>,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
     /// When T3 Code last wrote something.
@@ -213,6 +215,7 @@ pub struct App {
     game_candidate: Option<(bool, Instant)>,
     visible: bool,
     listening: bool,
+    devices_active: bool,
     used: (String, i64),
     /// The last notification shown, and when.
     said: (String, Instant),
@@ -270,7 +273,7 @@ impl App {
         st.autostart = startup_restored || crate::install::autostart();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
-            media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
+            media: media::start_with_preference(link.post(Msg::Track), link.post(Msg::Players), st.cfg.home.media_source.clone()),
             net: net::start(link.post(Msg::Net)),
             notes: notify::start(link.post(Msg::Notes)),
             light: power::brightness(link.post(Msg::Screens)),
@@ -296,10 +299,11 @@ impl App {
             lister: wins::Lister::default(),
             walls: HashMap::new(),
             wall_request: 0,
+            stats_epoch: 0,
+            stats_need: Demand::default(),
+            stats_interval: 0,
             used_up: HashMap::new(),
-            limits_request: 0,
             claude_request: 0,
-            file_accounts: Vec::new(),
             agents_at: None,
             hover: None,
             pointer: None,
@@ -322,6 +326,7 @@ impl App {
             game_candidate: None,
             visible: true,
             listening: false,
+            devices_active: false,
             used: (String::new(), util::now()),
             said: (String::new(), Instant::now()),
             failed: 0,
@@ -455,6 +460,9 @@ impl App {
     }
 
     fn refresh(&mut self, dirty: u32) {
+        if self.panel() == Some(&What::Settings(Page::Diagnostics)) {
+            self.read_reservations();
+        }
         let mut failed = false;
         for s in &mut self.screens {
             failed |= s.refresh(&self.st, self.motion, &self.shown, dirty).is_err();
@@ -487,35 +495,63 @@ impl App {
         }
         self.check_focus();
         win::set_pan_area(self.pan_area());
+        win::set_start_area(self.start_area());
         self.demand();
         crate::uia::publish(self);
+    }
+
+    fn request_stats(&self) {
+        let adapter = if self.stats_need.network { self.st.cfg.bar.widgets.adapter.clone() } else { String::new() };
+        let _ = self.to.stats.send(jobs::StatsRequest { epoch: self.stats_epoch, need: self.stats_need, adapter });
     }
 
     /// Start and stop whatever costs something, depending on what is on show.
     fn demand(&mut self) {
         let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
-        let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
-            Some(What::Widget(i)) => Some(*i),
-            _ => None,
-        };
-        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
-        let stats = matches!(self.panel(), Some(What::Settings(Page::Widgets)))
-            || widget.is_some_and(|i| measured(&i))
-            || bar && self.screens.iter().any(|s| Island::ALL.iter().any(|i| measured(i) && self.st.shows_on(s.m.id, *i)));
-        if stats && !self.waiting(Tick::Stats) {
-            // Real numbers as soon as possible: the processor's load needs two looks.
-            self.after(
-                Tick::Stats,
-                if self.st.cpu.len() < 2 {
-                    250
-                } else if widget.is_some() {
-                    1000
-                } else {
-                    u64::from(self.st.cfg.bar.widgets.interval) * 1000
-                },
-            );
-        } else if !stats {
+        let show_devices = !self.game
+            && (matches!(self.panel(), Some(What::Quick(Quick::Bluetooth) | What::Settings(Page::SystemTray)))
+                || bar && (self.st.cfg.tray.bluetooth || self.screens.iter().any(|s| s.side == Side::Here && self.st.shows_on(s.m.id, Island::Bluetooth))));
+        if show_devices != self.devices_active {
+            self.devices_active = show_devices;
+            let _ = self.to.net.send(net::Cmd::WatchDevices(show_devices));
+        }
+        let mut need = Demand::default();
+        if bar {
+            for screen in self.screens.iter().filter(|s| s.side == Side::Here) {
+                need.bar(&self.st.cfg.bar, self.st.display(screen.m.id));
+            }
+        }
+        let mut detail = false;
+        if let Some(panel) = self.shown.panel.as_ref().filter(|_| !self.game && self.visible) {
+            match panel.what {
+                What::Widget(i) if self.st.cfg.bar.is_cluster(i) => {
+                    need.bar(&self.st.cfg.bar, self.st.display(panel.monitor));
+                    detail = true;
+                }
+                What::Widget(i) | What::ResourceDetail(i) if i.resource() && i != Island::Ai => {
+                    need.detail(i);
+                    detail = true;
+                }
+                What::Settings(Page::Widgets) => need.settings(self.st.editor.widget.unwrap_or(Island::Network)),
+                _ => {}
+            }
+        }
+        let interval = need.interval_ms(self.st.cfg.bar.widgets.interval, detail);
+        if need != self.stats_need || interval != self.stats_interval {
+            let old = self.stats_need;
+            self.stats_need = need;
+            self.stats_interval = interval;
+            self.stats_epoch = self.stats_epoch.wrapping_add(1);
             self.cancel(Tick::Stats);
+            if need.ranking != old.ranking {
+                self.st.top.clear();
+            }
+            if need.active() || old.active() {
+                self.request_stats();
+            }
+            if need.active() {
+                self.after(Tick::Stats, if need.baseline_needed(old) { 250 } else { interval });
+            }
         }
         if bar && self.st.cfg.tray.clock && self.st.cfg.tray.seconds {
             if !self.waiting(Tick::TrayClock) {
@@ -584,7 +620,7 @@ impl App {
                 }
                 self.dirty |= topic::CLOCK | topic::AGENDA;
                 self.power();
-                if self.st.cfg.tray.bluetooth || self.st.cfg.bar.shows(Island::Bluetooth) {
+                if self.devices_active && !self.game && !matches!(self.panel(), Some(What::Quick(Quick::Bluetooth))) {
                     let _ = self.to.net.send(net::Cmd::Devices);
                 }
                 self.screen_time();
@@ -597,12 +633,10 @@ impl App {
                 self.dirty |= topic::TIMER | if self.st.track.is_some() { topic::MEDIA } else { 0 };
             }
             Tick::Stats => {
-                let top = match self.shown.panel.as_ref().map(|p| &p.what) {
-                    Some(What::Widget(Island::Memory)) => Some(true),
-                    Some(What::Widget(Island::Cpu)) => Some(false),
-                    _ => None,
-                };
-                let _ = self.to.stats.send((top, self.st.cfg.bar.widgets.adapter.clone()));
+                if self.stats_need.active() && !self.game && self.visible {
+                    self.request_stats();
+                    self.after(Tick::Stats, self.stats_interval);
+                }
             }
             Tick::Pill => {
                 let now = Instant::now();
@@ -685,7 +719,7 @@ impl App {
             Tick::Rescan => {
                 let cmd = match self.panel() {
                     Some(What::Quick(Quick::Wifi)) => net::Cmd::Scan,
-                    Some(What::Quick(Quick::Bluetooth)) => net::Cmd::Devices,
+                    Some(What::Quick(Quick::Bluetooth)) if !self.game => net::Cmd::Devices,
                     _ => return,
                 };
                 let _ = self.to.net.send(cmd);
@@ -711,11 +745,11 @@ impl App {
                 }
             }
             Tick::Limits => {
-                self.limits_request = self.limits_request.wrapping_add(1);
-                jobs::limits(&self.link, &self.st.cfg.ai, self.limits_request);
-                self.after(Tick::Claude, 0);
-                self.refresh_antigravity(false);
-                self.after(Tick::Limits, if self.st.cfg.bar.shows(Island::Ai) { 60_000 } else { 600_000 });
+                if !self.game {
+                    self.refresh_limits(false);
+                    let ai = self.screens.iter().any(|s| self.st.cfg.bar.metric_on(Island::Ai, self.st.display(s.m.id)));
+                    self.after(Tick::Limits, if ai { 60_000 } else { 600_000 });
+                }
             }
             Tick::Claude => {
                 if !self.game {
@@ -813,6 +847,10 @@ impl App {
             Ev::Display => self.after(Tick::Display, 400),
             Ev::WorkArea => self.after(Tick::Look, 250),
             Ev::Resumed => {
+                self.stats_epoch = self.stats_epoch.wrapping_add(1);
+                self.stats_need = Demand::default();
+                self.stats_interval = 0;
+                self.demand();
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
                 for t in [Tick::Weather, Tick::Calendars, Tick::Github] {
@@ -997,9 +1035,14 @@ impl App {
                 }
             }
             Msg::Net(n) => {
-                if st.net != n {
+                if n.radio_request == st.net.radio_request && st.net != n {
+                    let migrated = n.devices_complete && st.cfg.bluetooth.migrate_names(&n.devices);
                     st.net = n;
                     self.dirty |= topic::NET;
+                    if migrated {
+                        self.unsaved.config = true;
+                        self.later(Tick::Save, 400);
+                    }
                 }
             }
             Msg::Screens(v) => {
@@ -1028,28 +1071,16 @@ impl App {
                     self.after(Tick::Explorer, 100);
                 }
             }
-            Msg::Stats(s, top) => {
-                st.cpu.push_back(s.cpu);
-                st.ram.push_back(s.mem_used as f32 / s.mem_total.max(1) as f32);
-                if st.ram.len() > 60 {
-                    st.ram.pop_front();
+            Msg::Stats(sample) => {
+                if sample.epoch == self.stats_epoch && !self.game && self.visible {
+                    if self.stats_need.network && !sample.read.network {
+                        st.traffic.clear();
+                        st.sampled.remove(&Island::Network);
+                        (st.stats.down, st.stats.up) = (0.0, 0.0);
+                    }
+                    st.apply_sample(sample);
+                    self.dirty |= topic::STATS;
                 }
-                let widgets = &st.cfg.bar.widgets;
-                let trigger = |active: bool, load: f32, limit: u8| load * 100.0 >= limit as f32 - if active { 3.0 } else { 0.0 };
-                st.cpu_hot = trigger(st.cpu_hot, s.cpu, widgets.cpu_threshold);
-                st.ram_hot = trigger(st.ram_hot, *st.ram.back().unwrap(), widgets.memory_threshold);
-                st.traffic.push_back((s.down as f32, s.up as f32));
-                while st.cpu.len() > 60 {
-                    st.cpu.pop_front();
-                }
-                while st.traffic.len() > 60 {
-                    st.traffic.pop_front();
-                }
-                st.stats = s;
-                if let Some(t) = top {
-                    st.top = t;
-                }
-                self.dirty |= topic::STATS;
             }
             Msg::Copied(c) => self.copied(c),
             Msg::Dragged => self.drag_on(),
@@ -1087,16 +1118,19 @@ impl App {
             Msg::Uninstalled(id, name, Ok(())) => {
                 st.apps.retain(|a| a.id != id);
                 st.icons.borrow_mut().remove(&id);
-                let start = st.cfg.bar.start_pins.clone().filter(|v| v.contains(&id));
-                let bar = Some(st.pins().to_vec()).filter(|v| v.contains(&id));
-                if start.is_some() || bar.is_some() {
-                    let without = |v: Vec<String>| v.into_iter().filter(|p| *p != id).collect::<Vec<_>>();
-                    let (start, bar) = (start.map(without), bar.map(without));
-                    self.set(|c| {
-                        c.bar.start_pins = start.or(c.bar.start_pins.take());
-                        c.bar.pins = bar.or(c.bar.pins.take());
-                    });
-                }
+                // The user explicitly removed this app. A transiently missing
+                // shortcut in Msg::Apps keeps its position instead.
+                let mut bar = st.pins().to_vec();
+                let pinned = bar.contains(&id);
+                self.set(|c| {
+                    if let Some(pins) = &mut c.bar.start_pins {
+                        pins.pin(&id, false);
+                    }
+                    if pinned {
+                        bar.retain(|p| *p != id);
+                        c.bar.pins = Some(bar);
+                    }
+                });
                 self.windows();
                 self.refresh_search();
                 self.dirty |= topic::APPS | topic::SEARCH | topic::ICONS;
@@ -1146,16 +1180,12 @@ impl App {
                 st.github = v;
                 self.dirty |= topic::GITHUB;
             }
-            Msg::Limits(request, accounts, found) => {
-                if request != self.limits_request {
-                    return;
-                }
-                if st.found != found {
-                    st.found = found;
+            Msg::Limits(ticket, plans) => {
+                if st.readings.finish(ticket, plans) {
                     self.dirty |= topic::LIMITS;
+                    self.limits();
                 }
-                self.file_accounts = accounts;
-                self.limits();
+                self.start_readings();
             }
             Msg::Claude(request, reading) => {
                 if request == self.claude_request && st.claude != reading {
@@ -1450,6 +1480,45 @@ impl App {
         for s in &mut self.screens {
             s.check_space(&self.st);
         }
+        if self.panel() == Some(&What::Settings(Page::Diagnostics)) {
+            self.dirty |= topic::VIEW;
+        }
+    }
+
+    pub fn refresh_diagnostics(&mut self) {
+        self.st.autostart = crate::install::autostart();
+        self.st.diagnostics.startup_blocked = crate::install::startup_disabled();
+        self.dirty |= topic::VIEW;
+    }
+
+    fn read_reservations(&mut self) {
+        let bar = &self.st.cfg.bar;
+        let screens = self
+            .st
+            .displays
+            .iter()
+            .map(|display| {
+                let m = &display.screen;
+                let status = match self.screen(m.id) {
+                    None => Reservation::NoBar,
+                    _ if !bar.reserve_space => Reservation::Off,
+                    _ if bar.hide != Hide::Never => Reservation::AutoHide,
+                    _ if !self.replacing_taskbar() => Reservation::WindowsBar,
+                    _ if self.explorer.is_none() => Reservation::WaitingExplorer,
+                    Some(screen) => match screen.reserved() {
+                        Some(true) => Reservation::Reserved,
+                        Some(false) => Reservation::Overlap,
+                        None => Reservation::Pending,
+                    },
+                };
+                ((m.scale * 100.0).round() as u32, m.primary, status)
+            })
+            .collect();
+        let diag = &mut self.st.diagnostics;
+        diag.screens = screens;
+        diag.demand = self.stats_need;
+        diag.watches_devices = self.devices_active;
+        diag.game = self.game;
     }
 
     /// Keep maximised windows off the bar, or keep an eye on whether they reach it.
@@ -1492,9 +1561,14 @@ impl App {
         let st = &mut self.st;
         let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
         let mend = |v: &[String]| smooth_core::tasks::mend(v, &st.shortcuts, &apps);
-        let (bar, start) = (st.cfg.bar.pins.as_deref().map(mend), st.cfg.bar.start_pins.as_deref().map(mend));
+        let bar = st.cfg.bar.pins.as_deref().map(mend);
         st.taskbar_pins = mend(&st.taskbar_pins);
-        self.set(|c| (c.bar.pins, c.bar.start_pins) = (bar, start));
+        let mut start = st.cfg.bar.start_pins.clone();
+        let mut targets = st.cfg.bar.start_targets.clone();
+        if let Some(pins) = &mut start {
+            pins.relink(&mut targets, &st.shortcuts, &apps);
+        }
+        self.set(|c| (c.bar.pins, c.bar.start_pins, c.bar.start_targets) = (bar, start, targets));
     }
 
     /// Read the list of windows and match them with apps.
@@ -1520,16 +1594,14 @@ impl App {
     /// Grouping and dragging use the same snapshot that painted the buttons.
     pub fn reproject(&mut self) {
         let st = &mut self.st;
-        let list = &st.wins;
-        let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
-        let catalog = smooth_core::groups::Catalog { apps: &apps, shortcuts: &st.shortcuts, rules: &st.cfg.bar.grouping };
-        let windows: Vec<_> = list.iter().map(|w| smooth_core::groups::Window { handle: w.hwnd, aumid: &w.aumid, exe: &w.exe }).collect();
-        let groups = catalog.project(st.pins(), &windows, &st.groups);
+        let mut order = std::mem::take(&mut st.order);
+        let (groups, windows) = st.project(&st.cfg.bar.grouping);
         if st.cfg.bar.pins.is_none() && self.pins_were != groups.pins {
-            smooth_core::tasks::pins_first(&mut st.order, &groups.pins);
+            smooth_core::tasks::pins_first(&mut order, &groups.pins);
             self.pins_were.clone_from(&groups.pins);
         }
-        let tasks = groups.arrange(&mut st.order, &windows, &st.cfg.bar.hidden_apps, &st.cfg.bar.grouping.order);
+        let tasks = groups.arrange(&mut order, &windows, &st.cfg.bar.hidden_apps, &st.cfg.bar.grouping.order);
+        st.order = order;
         for id in groups.buttons.values().map(|b| &b.icon) {
             if id.contains(":\\") && !st.apps.iter().any(|a| a.id == *id) && !st.names.contains_key(id) {
                 st.names.insert(id.clone(), util::file_stem(id));
@@ -1618,6 +1690,7 @@ impl App {
 
     /// Suspend work that has no visible value while a game owns the screen.
     fn pause_game_work(&mut self) {
+        self.demand();
         for tick in [Tick::Stats, Tick::TrayClock, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Claude, Tick::Agents, Tick::Update] {
             self.cancel(tick);
         }
@@ -1776,6 +1849,7 @@ impl App {
             None => self.here(),
         });
         let island = match &what {
+            What::ResourceDetail(_) => Island::Memory,
             What::Widget(Island::Ai) if self.st.cfg.bar.resource_cluster => Island::Memory,
             What::Widget(i) => *i,
             What::Overflow => Island::Tray,
@@ -1846,6 +1920,7 @@ impl App {
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {
+                self.st.start = Default::default();
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
                 self.set_field(Some(Field::Search));
@@ -1885,23 +1960,13 @@ impl App {
                 self.set_field(Some(Field::FindApp));
             }
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
-            What::Widget(Island::Ai) | What::Settings(Page::Ai) => self.after(Tick::Limits, 0),
+            What::Widget(Island::Ai) | What::ResourceDetail(Island::Ai) | What::Settings(Page::Ai) => self.after(Tick::Limits, 0),
+            What::Settings(Page::Diagnostics) => self.refresh_diagnostics(),
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
                 self.screen_time();
             }
-            What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network) => {
-                self.st.top.clear();
-                self.later(Tick::Stats, 0);
-            }
-            What::Settings(page) => {
-                if *page == Page::Widgets {
-                    self.st.adapters = os::stats::adapters();
-                    self.later(Tick::Stats, 0);
-                }
-                if *page == Page::SystemTray {
-                    let _ = self.to.net.send(net::Cmd::Devices);
-                }
+            What::Settings(_) => {
                 self.st.color_fields();
                 let c = &self.st.cfg;
                 let game_paths = c.games.exes.join("; ");
@@ -1915,12 +1980,25 @@ impl App {
                     }
                 }
                 self.st.autostart = crate::install::autostart();
+                if matches!(w, What::Settings(Page::Alerts)) && !self.st.cfg.ai.t3 {
+                    self.st.readings.configure(&self.st.cfg.ai, true);
+                    self.st.readings.request(Some(&crate::quota::Source::T3), false);
+                    self.start_readings();
+                }
             }
             _ => {}
         }
     }
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
+        if self.panel() == Some(&What::Start) {
+            if matches!(self.grab, crate::input::Grab::Start(_)) {
+                win::capture(None);
+                self.let_go();
+            }
+            self.st.start = Default::default();
+            self.st.drafts.remove(&Field::StartFolder);
+        }
         self.st.arranging = None;
         self.clear_tray_menu();
         self.close_menu();
@@ -2156,6 +2234,41 @@ impl App {
             }
         }
     }
+    fn start_readings(&mut self) {
+        if !self.game {
+            while let Some((id, source)) = self.st.readings.take() {
+                jobs::limits(&self.link, id, source);
+            }
+        }
+    }
+
+    fn configure_readings(&mut self) {
+        let discover = matches!(self.panel(), Some(What::Settings(Page::Ai | Page::Alerts)));
+        self.st.readings.configure(&self.st.cfg.ai, discover);
+    }
+
+    pub fn refresh_limits(&mut self, manual: bool) {
+        self.configure_readings();
+        self.st.readings.request(None, manual);
+        self.start_readings();
+        self.after(Tick::Claude, 0);
+        self.refresh_antigravity(manual);
+        self.dirty |= topic::LIMITS;
+    }
+
+    pub fn refresh_plan(&mut self, id: &str) {
+        let Some(plan) = self.st.accounts.iter().find(|p| p.id == id) else { return };
+        if let Some(source) = self.st.readings.source(plan).cloned() {
+            self.st.readings.request(Some(&source), true);
+            self.start_readings();
+            self.dirty |= topic::LIMITS;
+        } else if id == "claude" {
+            self.after(Tick::Claude, 0);
+        } else if id == "antigravity" {
+            self.refresh_antigravity(true);
+        }
+    }
+
     pub fn refresh_antigravity(&mut self, manual: bool) {
         if self.st.cfg.ai.antigravity && !self.game && self.st.antigravity.refresh(&self.link, manual) {
             self.dirty |= topic::LIMITS;
@@ -2164,7 +2277,7 @@ impl App {
 
     /// Combine local and CLI readings, then say when a limit is nearly used up or back.
     fn limits(&mut self) {
-        let mut accounts = self.file_accounts.clone();
+        let mut accounts = self.st.readings.plans(&self.st.cfg.ai);
         if let Some(plan) = self.st.claude.plan() {
             usage::add_reading(&mut accounts, plan.clone());
         }
@@ -2180,6 +2293,10 @@ impl App {
         let mut news = vec![];
         for (p, seat) in self.st.accounts.iter().zip(seats) {
             for w in &p.windows {
+                // A reset prediction is not an observed threshold crossing.
+                if w.estimated(now) {
+                    continue;
+                }
                 let is = w.current(now);
                 let was = self.used_up.insert((p.id.clone(), w.label.clone(), w.length), is.used);
                 if let Some(t) = was.and_then(|was| usage::turn(was, is.used)).filter(|_| seat != Seat::Hidden) {
@@ -2338,7 +2455,10 @@ impl App {
             self.st.editor.sliding = true;
         }
         if self.st.editor.save_bar_settings(&now.bar)
+            || was.bar.start_pins != now.bar.start_pins
+            || was.bar.start_targets != now.bar.start_targets
             || was.presets != now.presets
+            || was.bluetooth != now.bluetooth
             || (smooth_core::config::General { size: now.general.size, ..was.general.clone() }) != now.general
             || was.home != now.home
             || was.ai != now.ai
@@ -2420,9 +2540,6 @@ impl App {
         if now.tray.seconds && !was.tray.seconds {
             self.st.now = util::local_now();
         }
-        if (now.tray.bluetooth || now.bar.shows(Island::Bluetooth)) && (!was.tray.bluetooth || !was.bar.shows(Island::Bluetooth)) {
-            let _ = self.to.net.send(net::Cmd::Devices);
-        }
         if was.weather.town != now.weather.town {
             self.st.weather = None;
             self.st.towns.clear();
@@ -2444,10 +2561,15 @@ impl App {
             }
         }
         if was.ai.sources != now.ai.sources || was.ai.t3 != now.ai.t3 || was.ai.codex != now.ai.codex || was.bar.shows(Island::Ai) != now.bar.shows(Island::Ai) {
+            self.configure_readings();
+            self.limits();
             self.after(Tick::Limits, 0);
         }
         if now.general.updates && !was.general.updates {
             self.look_for_update();
+        }
+        if was.home.media_source != now.home.media_source {
+            let _ = self.to.media.send(media::Cmd::Prefer(now.home.media_source.clone()));
         }
         if was.feeds.github != now.feeds.github {
             self.st.github.clear();
@@ -2464,10 +2586,17 @@ impl App {
         }
         if was.bar.pins != now.bar.pins || was.bar.start_pins != now.bar.start_pins {
             crate::search::pins_changed(&mut self.st);
+            self.check_start_folder();
         }
         if was.bar.widgets.adapter != now.bar.widgets.adapter {
             self.st.traffic.clear();
-            self.later(Tick::Stats, 0);
+            self.st.sampled.remove(&Island::Network);
+            (self.st.stats.down, self.st.stats.up) = (0.0, 0.0);
+            self.stats_epoch = self.stats_epoch.wrapping_add(1);
+            if self.stats_need.network {
+                self.request_stats();
+                self.later(Tick::Stats, 250);
+            }
         }
         if screens_changed || was.bar.geometry != now.bar.geometry || was.bar.icon_size != now.bar.icon_size || was.bar.spacing != now.bar.spacing {
             self.reserve();

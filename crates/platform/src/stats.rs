@@ -1,4 +1,5 @@
 //! Processor, memory, disks, network traffic. Read only while something shows them.
+use smooth_core::sampling::Demand;
 use std::time::Instant;
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -41,6 +42,8 @@ pub struct Process {
 #[derive(Default)]
 pub struct Sampler {
     cpu: (u64, u64),
+    volumes: Vec<Disk>,
+    capacity_at: Option<Instant>,
     net: Option<(u32, u64, u64, Instant)>,
     /// Idle time and clock of each drive, by its number.
     drives: std::collections::HashMap<u32, (i64, i64)>,
@@ -65,29 +68,74 @@ impl Sampler {
         self.sample_on(0)
     }
     pub fn sample_on(&mut self, interface: u32) -> Stats {
-        let (idle, total) = cpu_times();
-        let (di, dt) = (idle.saturating_sub(self.cpu.0), total.saturating_sub(self.cpu.1));
-        let first = self.cpu.1 == 0;
-        self.cpu = (idle, total);
-        let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-        unsafe {
-            let _ = GlobalMemoryStatusEx(&mut m);
+        let all = Demand { cpu: true, memory: true, network: true, capacity: true, activity: true, ..Default::default() };
+        self.measure(interface, all, true).0
+    }
+
+    /// A skipped reading must not appear as a real zero in the chart. Return the
+    /// mask of fresh values separately, including whether capacity was polled.
+    pub fn measure(&mut self, interface: u32, need: Demand, refresh: bool) -> (Stats, Demand) {
+        let mut now = Stats::default();
+        let mut read = need;
+        if need.cpu {
+            let (idle, total) = cpu_times();
+            let di = idle.saturating_sub(self.cpu.0);
+            let dt = total.saturating_sub(self.cpu.1);
+            if self.cpu.1 != 0 && dt > 0 {
+                now.cpu = (1.0 - di as f32 / dt as f32).clamp(0.0, 1.0);
+            } else {
+                read.cpu = false;
+            }
+            self.cpu = (idle, total);
+        } else {
+            self.cpu = (0, 0);
         }
-        let previous = self.net.take();
-        if let Some((id, rx, tx)) = traffic(interface) {
-            self.net = Some((id, rx, tx, Instant::now()));
-        }
-        let (mut down, mut up) = (0.0, 0.0);
-        if let (Some((old, r, t, start)), Some((id, rx, tx, now))) = (previous, self.net) {
-            if id == old {
-                let elapsed = now.duration_since(start).as_secs_f64().max(0.001);
-                down = rx.saturating_sub(r) as f64 / elapsed;
-                up = tx.saturating_sub(t) as f64 / elapsed;
+        if need.memory {
+            let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+            if unsafe { GlobalMemoryStatusEx(&mut m) }.is_ok() {
+                now.mem_used = m.ullTotalPhys.saturating_sub(m.ullAvailPhys);
+                now.mem_total = m.ullTotalPhys;
+            } else {
+                read.memory = false;
             }
         }
-        let mut disks = disks();
-        self.activity(&mut disks);
-        Stats { cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 }, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks, down, up }
+        let previous = self.net.take();
+        if need.network {
+            if let Some((id, rx, tx)) = traffic(interface) {
+                let at = Instant::now();
+                self.net = Some((id, rx, tx, at));
+                if let Some((_, r, t, start)) = previous.filter(|&(old, ..)| old == id) {
+                    let elapsed = at.duration_since(start).as_secs_f64().max(0.001);
+                    now.down = rx.saturating_sub(r) as f64 / elapsed;
+                    now.up = tx.saturating_sub(t) as f64 / elapsed;
+                } else {
+                    read.network = false;
+                }
+            } else {
+                read.network = false;
+            }
+        }
+        read.capacity = need.capacity && (refresh || self.capacity_at.is_none_or(|t| t.elapsed() >= need.capacity_period()));
+        if read.capacity {
+            self.volumes = disks();
+            self.capacity_at = Some(Instant::now());
+        } else if !need.capacity {
+            self.capacity_at = None;
+            self.volumes.clear();
+        }
+        if read.capacity || need.activity {
+            now.disks.clone_from(&self.volumes);
+        }
+        if need.activity {
+            self.activity(&mut now.disks);
+        } else {
+            self.drives.clear();
+        }
+        if need.ranking.is_none() {
+            self.process_total = 0;
+            self.per_process.clear();
+        }
+        (now, read)
     }
 
     /// Partitions of one drive share its activity, as in Task Manager.
@@ -236,6 +284,28 @@ pub fn disks() -> Vec<Disk> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sampler_skips_unselected_sources_and_refreshes_capacity_on_demand() {
+        let mut sampler = Sampler::default();
+        let mut need = Demand { memory: true, ..Default::default() };
+        let (stats, reads) = sampler.measure(0, need, false);
+        assert!(stats.mem_total > 0);
+        assert_eq!(reads, need);
+        assert!(sampler.net.is_none() && sampler.capacity_at.is_none() && sampler.cpu == (0, 0));
+        need.capacity = true;
+        assert!(sampler.measure(0, need, false).1.capacity);
+        for _ in 0..10 {
+            assert!(!sampler.measure(0, need, false).1.capacity);
+        }
+        need.activity = true;
+        let (_, reads) = sampler.measure(0, need, false);
+        assert!(!reads.capacity && reads.activity);
+        assert!(sampler.measure(0, need, true).1.capacity);
+        let (empty, read) = sampler.measure(0, Demand::default(), false);
+        assert_eq!(empty, Stats::default());
+        assert!(!read.active() && sampler.capacity_at.is_none() && sampler.drives.is_empty());
+    }
+
     #[test]
     fn activity_is_the_time_not_idle() {
         assert_eq!(busy((0, 0), (75, 100)), 0.25);

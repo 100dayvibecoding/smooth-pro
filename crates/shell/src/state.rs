@@ -39,6 +39,7 @@ pub enum What {
     Keyboard,
     Calendar,
     Widget(Island),
+    ResourceDetail(Island),
     Weather,
     /// The windows of one app.
     Windows(String),
@@ -67,6 +68,9 @@ pub enum Menu {
     Folder(String),
     PutInFolder(String),
     StartApp(String),
+    StartFolder(u64),
+    StartDestinations(String, usize),
+    MediaSources,
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
@@ -98,10 +102,11 @@ pub enum Page {
     Ai,
     Feeds,
     Privacy,
+    Diagnostics,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 15] = [
+    pub const ALL: [Page; 16] = [
         Page::General,
         Page::Look,
         Page::Bar,
@@ -116,6 +121,7 @@ impl Page {
         Page::Ai,
         Page::Feeds,
         Page::Privacy,
+        Page::Diagnostics,
         Page::About,
     ];
 }
@@ -136,6 +142,7 @@ pub enum Field {
     FindSetting,
     FindApp,
     Search,
+    StartFolder,
     Todo,
     Agenda,
     Timer,
@@ -212,6 +219,7 @@ pub enum Act {
     Pin(String),
     Unpin(String),
     StartPin(String, bool),
+    Start(crate::start::Command),
     Uninstall(String),
     HideApp(String),
     ChooseIcon(String),
@@ -282,9 +290,11 @@ pub enum Act {
     BalanceApps,
     Set(Change),
     Autostart(bool),
+    RefreshDiagnostics,
     ClaudeSetup,
     RefreshClaude,
     RefreshAi,
+    RefreshPlan(String),
     RefreshAntigravity,
     /// Ask for a new version now.
     LookForUpdate,
@@ -404,6 +414,27 @@ pub enum Pill {
     Idle,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Reservation {
+    NoBar,
+    Off,
+    AutoHide,
+    WindowsBar,
+    WaitingExplorer,
+    Pending,
+    Overlap,
+    Reserved,
+}
+
+#[derive(Default)]
+pub struct Diagnostics {
+    pub startup_blocked: bool,
+    pub screens: Vec<(u32, bool, Reservation)>,
+    pub demand: smooth_core::sampling::Demand,
+    pub watches_devices: bool,
+    pub game: bool,
+}
+
 pub struct State {
     pub editor: crate::editor::Editor,
     pub displays: Vec<crate::context::DisplayInfo>,
@@ -452,6 +483,7 @@ pub struct State {
     pub keyboards: os::keyboard::Keyboards,
 
     pub stats: os::stats::Stats,
+    pub sampled: BTreeMap<Island, i64>,
     pub cpu: VecDeque<f32>,
     pub ram: VecDeque<f32>,
     pub cpu_hot: bool,
@@ -481,7 +513,7 @@ pub struct State {
     pub accounts: Vec<Plan>,
     pub claude: crate::install::Claude,
     pub antigravity: crate::antigravity::Source,
-    pub found: crate::jobs::Found,
+    pub readings: crate::quota::Readings,
     pub github: Vec<(Date, u8, u32)>,
     pub update: Update,
     pub wallpaper: Option<Rc<Bitmap>>,
@@ -500,6 +532,7 @@ pub struct State {
     pub field: Option<Field>,
     /// The source and current destination of a move in Settings. Only a drop changes the file.
     pub arranging: Option<(Island, Island)>,
+    pub start: crate::start::Panel,
     pub results: Vec<Hit>,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
@@ -515,6 +548,7 @@ pub struct State {
     /// The main one of the screens with a bar.
     pub main: isize,
     pub autostart: bool,
+    pub diagnostics: Diagnostics,
 }
 
 impl State {
@@ -563,6 +597,7 @@ impl State {
             in_use: Default::default(),
             keyboards: Default::default(),
             stats: Default::default(),
+            sampled: BTreeMap::new(),
             cpu: Default::default(),
             ram: Default::default(),
             cpu_hot: false,
@@ -588,7 +623,7 @@ impl State {
             accounts: vec![],
             claude: Default::default(),
             antigravity: Default::default(),
-            found: Default::default(),
+            readings: Default::default(),
             github: vec![],
             update: Update::default(),
             wallpaper: None,
@@ -603,6 +638,7 @@ impl State {
             ime: String::new(),
             field: None,
             arranging: None,
+            start: Default::default(),
             results: vec![],
             clips: vec![],
             sort: Sort::All,
@@ -614,6 +650,7 @@ impl State {
             monitor: 0,
             main: 0,
             autostart: false,
+            diagnostics: Default::default(),
         }
     }
     pub fn tray_icons(&self, width: f32) -> smooth_core::tray::Icons {
@@ -762,6 +799,13 @@ impl State {
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
     }
+    pub fn project(&self, rules: &smooth_core::config::Grouping) -> (smooth_core::groups::Groups, Vec<smooth_core::groups::Window<'_>>) {
+        let apps: Vec<_> = self.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
+        let catalog = smooth_core::groups::Catalog { apps: &apps, shortcuts: &self.shortcuts, rules };
+        let windows: Vec<_> = self.wins.iter().map(|w| smooth_core::groups::Window { handle: w.hwnd, aumid: &w.aumid, exe: &w.exe }).collect();
+        let groups = catalog.project(self.pins(), &windows, &self.groups);
+        (groups, windows)
+    }
     /// Whether the bar of a screen leaves out what is on the others.
     fn own_only(&self, monitor: isize) -> bool {
         let b = &self.cfg.bar;
@@ -805,6 +849,51 @@ impl State {
         let local = self.own_only(monitor);
         self.wins.iter().filter(|w| (!local || w.monitor == monitor) && self.owner.get(&w.hwnd).is_some_and(|o| o == id)).collect()
     }
+    pub fn apply_sample(&mut self, sample: crate::jobs::Sample) {
+        let crate::jobs::Sample { read, stats, top, adapters, .. } = sample;
+        let now = os::util::now();
+        let widgets = &self.cfg.bar.widgets;
+        let trigger = |active: bool, load: f32, limit: u8| load * 100.0 >= limit as f32 - if active { 3.0 } else { 0.0 };
+        fn push<T>(history: &mut VecDeque<T>, value: T) {
+            history.push_back(value);
+            if history.len() > 60 {
+                history.pop_front();
+            }
+        }
+        if read.cpu {
+            self.sampled.insert(Island::Cpu, now);
+            self.stats.cpu = stats.cpu;
+            push(&mut self.cpu, stats.cpu);
+            self.cpu_hot = trigger(self.cpu_hot, stats.cpu, widgets.cpu_threshold);
+        }
+        if read.memory {
+            self.sampled.insert(Island::Memory, now);
+            self.stats.mem_used = stats.mem_used;
+            self.stats.mem_total = stats.mem_total;
+            let load = stats.mem_used as f32 / stats.mem_total.max(1) as f32;
+            push(&mut self.ram, load);
+            self.ram_hot = trigger(self.ram_hot, load, widgets.memory_threshold);
+        }
+        if read.network {
+            self.sampled.insert(Island::Network, now);
+            self.stats.down = stats.down;
+            self.stats.up = stats.up;
+            push(&mut self.traffic, (stats.down as f32, stats.up as f32));
+        }
+        if read.capacity {
+            self.sampled.insert(Island::Disk, now);
+        }
+        if read.capacity || read.activity {
+            self.stats.disks = stats.disks;
+        }
+        if let Some(processes) = top {
+            self.top = processes;
+        }
+        if let Some(interfaces) = adapters {
+            self.adapters = interfaces;
+        }
+    }
+
     pub fn disk(&self) -> Option<&os::stats::Disk> {
         match self.cfg.bar.widgets.drive.chars().next() {
             None => self.stats.disks.first(),
@@ -822,13 +911,17 @@ impl State {
         (down / samples as f64, up / samples as f64)
     }
 
-    pub fn cluster_ai(&self) -> bool {
-        self.cfg.bar.resource_cluster && self.cfg.bar.resource_shows(Island::Ai) && self.widget_ready(Island::Ai)
+    pub fn metric_on(&self, monitor: isize, i: Island) -> bool {
+        self.cfg.bar.metric_on(i, self.display(monitor))
     }
-    pub fn widget_ready(&self, i: Island) -> bool {
+
+    pub fn cluster_ai(&self, monitor: isize) -> bool {
+        self.cfg.bar.resource_cluster && self.metric_on(monitor, Island::Ai) && self.widget_ready(monitor, Island::Ai)
+    }
+    pub fn widget_ready(&self, monitor: isize, i: Island) -> bool {
         let prefs = &self.cfg.bar.widgets;
         match i {
-            Island::Memory if self.cfg.bar.resource_cluster => [Island::Cpu, Island::Memory, Island::Disk, Island::Network].iter().any(|&i| self.cfg.bar.resource_shows(i)) || self.cluster_ai(),
+            Island::Memory if self.cfg.bar.resource_cluster => [Island::Cpu, Island::Memory, Island::Disk, Island::Network].iter().any(|&i| self.metric_on(monitor, i)) || self.cluster_ai(monitor),
             Island::Media => !self.cfg.context.presentation && self.track.as_ref().is_some_and(|t| t.playing || prefs.keep_paused),
             Island::Timer => self.timer.is_some() || prefs.keep_timer,
             Island::Disk => !prefs.hide_absent || self.disk().is_some(),
@@ -933,6 +1026,25 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_partial_sample_preserves_inactive_graphs_and_thresholds() {
+        use smooth_core::sampling::Demand;
+        let mut st = State::new(Config::default(), os::util::system_look());
+        let sample = |read: Demand, stats| crate::jobs::Sample { epoch: 0, read, stats, top: None, adapters: None };
+        let stats = os::stats::Stats { cpu: 1.0, mem_used: 99, mem_total: 100, ..Default::default() };
+        st.apply_sample(sample(Demand { cpu: true, memory: true, ..Default::default() }, stats));
+        for i in 1..=65 {
+            st.apply_sample(sample(Demand { network: true, ..Default::default() }, os::stats::Stats { down: f64::from(i), ..Default::default() }));
+        }
+        assert_eq!(st.cpu.len(), 1);
+        assert_eq!(st.ram.len(), 1);
+        assert!(st.cpu_hot && st.ram_hot);
+        assert_eq!((st.stats.cpu, st.stats.mem_used), (1.0, 99));
+        assert_eq!(st.traffic.len(), 60);
+        assert_eq!(st.traffic.front(), Some(&(6.0, 0.0)));
+        assert!(!st.sampled.contains_key(&Island::Disk));
+    }
 
     #[test]
     fn popups_off_keeps_home_stable_in_every_display_mode() {

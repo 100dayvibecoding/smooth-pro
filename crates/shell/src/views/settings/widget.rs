@@ -13,12 +13,18 @@ pub(super) fn rows(l: &mut List) {
     for group in TILES.chunks(4) {
         appearance::choices(l, group.iter().map(|&t| (tile(t).1, t == i, Command::Widget(t))).collect());
     }
-    l.switch(tr("Show on the bar"), tile(i).1, bar.shows(i), Act::Set(Rc::new(move |c| c.bar.toggle_widget(i))));
+    if bar.resource_cluster && i.resource() {
+        l.switch(tr("Show in the resource cluster"), tile(i).1, bar.resource_shows(i), Act::Set(Rc::new(move |c| c.bar.toggle_resource(i))));
+    } else {
+        l.switch(tr("Show on the bar"), tile(i).1, bar.shows(i), Act::Set(Rc::new(move |c| c.bar.toggle_widget(i))));
+    }
     match i {
         Island::Network => network(l),
         Island::Disk => disk(l),
         Island::Cpu | Island::Memory => usage(l, i == Island::Cpu),
         Island::Media => {
+            let source = crate::views::home::player_name(st, &st.cfg.home.media_source);
+            l.button(tr("Preferred player"), &source, tr("Choose"), Act::Open(What::Menu(Menu::MediaSources)));
             l.toggle(tr("Album cover"), "", w.cover, |c| c.bar.widgets.cover ^= true);
             l.toggle(tr("Playback progress"), "", w.progress, |c| c.bar.widgets.progress ^= true);
             l.toggle(tr("Play and pause"), "", w.transport, |c| c.bar.widgets.transport ^= true);
@@ -82,20 +88,11 @@ pub(super) fn rows(l: &mut List) {
 }
 
 pub(super) fn anchor(l: &mut List, i: Island) {
-    let g = &l.ui.st.cfg.bar.geometry;
-    let selected = g.anchors.get(&i).copied();
-    let anchor = move |value: Option<Alignment>| {
-        Rc::new(move |c: &mut Config| {
-            let anchors = &mut c.bar.geometry.anchors;
-            if let Some(side) = value {
-                anchors.insert(i, side);
-            } else {
-                anchors.remove(&i);
-            }
-        }) as Change
-    };
+    let bar = &l.ui.st.cfg.bar;
+    let selected = bar.anchor(i);
+    let anchor = move |value: Option<Alignment>| Rc::new(move |c: &mut Config| c.bar.set_anchor(i, value)) as Change;
     l.pick(
-        tile(i).1,
+        row_tile(bar, i).1,
         tr("Anchor"),
         &[
             (tr("Auto"), selected.is_none(), anchor(None)),

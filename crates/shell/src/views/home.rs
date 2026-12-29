@@ -128,13 +128,35 @@ pub fn draw(ui: &mut Ui) {
     }
 }
 
+pub(crate) fn player_name(st: &State, app: &str) -> String {
+    if app.is_empty() {
+        return tr("Automatic").into();
+    }
+    if smooth_platform::media::is_spotify(app) {
+        return "Spotify".into();
+    }
+    if let Some(a) = st.app(app) {
+        return a.name.clone();
+    }
+    let name = smooth_platform::util::file_stem(app);
+    match name.to_ascii_lowercase().as_str() {
+        "msedge" => "Edge".into(),
+        "chrome" => "Chrome".into(),
+        "firefox" => "Firefox".into(),
+        "brave" => "Brave".into(),
+        _ => name,
+    }
+}
+
 pub(super) fn media(ui: &mut Ui, r: Rect) {
     let (st, c) = (ui.st, ui.c);
     let Some(t) = &st.track else { return };
     let tint = music_color(st);
     ui.p.fill_gradient(r, 18.0, &[(0.0, tint.alpha(0.26)), (1.0, tint.alpha(0.07))], true);
     let mut a = r.inset(12.0, 12.0);
-    let cover = a.cut_left(92.0);
+    let mut left = a.cut_left(100.0);
+    let mut source = left.cut_bottom(26.0);
+    let cover = left.center(64.0, 64.0);
     match &st.cover {
         Some(k) => ui.p.image(&k.1, cover, 13.0, 1.0),
         None => {
@@ -142,21 +164,32 @@ pub(super) fn media(ui: &mut Ui, r: Rect) {
             ui.picture(&IconRef::App(t.app.clone()), cover.center(44.0, 44.0));
         }
     }
-    a.cut_left(14.0);
+    let preferred = smooth_platform::media::source_id(&st.cfg.home.media_source);
+    let current = player_name(st, &t.app);
+    let automatic = !smooth_platform::media::source_id(&t.app).eq_ignore_ascii_case(preferred);
+    let label = if automatic { format!("{current} · {}", tr("Automatic")) } else { current.clone() };
+    let name = player_name(st, preferred);
+    let tip = format!("{label}\n{} · {name}", tr("Preferred player"));
+    let spot = ui.spot(source, &label, 10.0, Act::Open(What::Menu(Menu::MediaSources)));
+    spot.tip = Some(tip);
+    spot.detail = tr("Preferred player").into();
+    let short = if current == "Microsoft Edge" { "Edge" } else { &current };
+    let w = (ui.p.measure(short, 12.0, 600) + 22.0).min(source.w);
+    source = source.center(w, 26.0);
+    ui.p.icon(g::DOWN, source.cut_right(16.0), 11.0, c.dim);
+    ui.center(short, source, 12.0, 600, if automatic { c.dim } else { c.accent });
+    a.cut_left(8.0);
     let mut top = a.cut_top(40.0);
-    if st.players.iter().any(|p| smooth_platform::media::is_spotify(&p.app)) {
+    if smooth_platform::media::is_spotify(&t.app) || st.players.iter().any(|p| smooth_platform::media::is_spotify(&p.app)) {
         let b = top.cut_right(30.0);
         let spotify = smooth_platform::media::is_spotify(&t.app);
         ui.icon_button(
             rect(b.x, b.y, 28.0, 28.0),
-            g::PLAY,
+            if spotify { g::LINK } else { g::CAST },
             if spotify { tr("Open Spotify") } else { tr("Switch to Spotify") },
-            if spotify { Act::Url("spotify:".into()) } else { Act::Media(smooth_platform::media::Cmd::Spotify) },
-        );
-    }
-    if t.sources > 1 {
-        let b = top.cut_right(30.0);
-        ui.icon_button(rect(b.x, b.y, 28.0, 28.0), g::CAST, tr("Another player"), Act::Media(smooth_platform::media::Cmd::Other));
+            if spotify { Act::Url("spotify:".into()) } else { Act::Set(std::rc::Rc::new(|c| c.home.media_source = "Spotify".into())) },
+        )
+        .tip = Some(if spotify { tr("Open Spotify") } else { tr("Switch to Spotify") }.into());
     }
     ui.text(&t.title, rect(top.x, top.y, top.w, 21.0), 14.5, 600, c.text);
     ui.text(if t.artist.is_empty() { tr("Unknown artist") } else { &t.artist }, rect(top.x, top.y + 20.0, top.w, 18.0), 12.5, 400, c.dim);
