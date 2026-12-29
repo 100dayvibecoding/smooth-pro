@@ -412,11 +412,27 @@ fn link_target(lnk: &str) -> Option<String> {
     }
 }
 
+/// Read a shortcut without resolving it, following it or launching its target.
+pub fn link_command(at: &Path) -> Result<(PathBuf, String)> {
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        link.cast::<IPersistFile>()?.Load(&HSTRING::from(at.as_os_str()), STGM_READ)?;
+        let mut path = [0u16; 1024];
+        let mut args = [0u16; 1024];
+        link.GetPath(&mut path, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)?;
+        link.GetArguments(&mut args)?;
+        Ok((crate::util::text(&path).into(), crate::util::text(&args)))
+    }
+}
+
 /// Put a shortcut to a program in a folder.
 pub fn write_link(at: &Path, exe: &str, args: &str, about: &str) -> Result<()> {
     unsafe {
         let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         l.SetPath(&HSTRING::from(exe))?;
+        if let Some(dir) = Path::new(exe).parent() {
+            l.SetWorkingDirectory(&HSTRING::from(dir.as_os_str()))?;
+        }
         l.SetArguments(&HSTRING::from(args))?;
         l.SetDescription(&HSTRING::from(about))?;
         l.cast::<IPersistFile>()?.Save(&HSTRING::from(at.as_os_str()), true)

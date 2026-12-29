@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -90,6 +90,10 @@ pub fn hidden() -> bool {
 }
 pub fn hide() {
     ask(|| {
+        // At sign-in Explorer can appear after us. Do not save a guessed state.
+        if explorer_bars().is_empty() {
+            return;
+        }
         let state = (!hidden()).then(|| unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) } as u32);
         if state.is_some_and(|s| smooth_core::store::write_atomic(&note(), s.to_string().as_bytes()).is_err()) {
             return;
@@ -181,28 +185,107 @@ pub fn settle() {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Bounds {
+    edge: u32,
+    rect: RECT,
+}
+impl Bounds {
+    fn new(m: &crate::util::Monitor, top: bool, height: i32) -> Self {
+        let y = if top { m.y } else { m.y + m.h - height };
+        let rect = RECT { left: m.x, top: y, right: m.x + m.w, bottom: y + height };
+        Self { edge: if top { ABE_TOP } else { ABE_BOTTOM }, rect }
+    }
+
+    fn reserved(self, work: RECT) -> bool {
+        if self.edge == ABE_TOP {
+            work.top >= self.rect.bottom
+        } else {
+            work.bottom <= self.rect.top
+        }
+    }
+
+    /// The overlay is fixed to the monitor edge. Another appbar may already
+    /// reserve part of that space, so only request the part still needed.
+    fn fit(self, mut approved: RECT) -> Option<RECT> {
+        if self.edge == ABE_TOP {
+            approved.bottom = self.rect.bottom;
+        } else {
+            approved.top = self.rect.top;
+        }
+        (approved.right > approved.left && approved.bottom > approved.top).then_some(approved)
+    }
+}
+
 /// Reserves a strip along the screen edge, so maximised windows do not go under the bar.
 pub struct Strip {
     hwnd: isize,
+    message: u32,
+    wanted: Option<Bounds>,
+    pending: Arc<AtomicBool>,
+    check_at: Option<Instant>,
+    retries: usize,
 }
 impl Strip {
     pub fn new(hwnd: isize, message: u32) -> Strip {
-        ask(move || {
-            let mut d = data(crate::util::hwnd(hwnd));
-            d.uCallbackMessage = message;
-            unsafe { SHAppBarMessage(ABM_NEW, &mut d) };
-        });
-        Strip { hwnd }
+        Strip { hwnd, message, wanted: None, pending: Arc::default(), check_at: None, retries: 0 }
     }
-    pub fn set(&self, m: &crate::util::Monitor, top: bool, height: i32) {
-        let (from, to) = if top { (m.y, m.y + height) } else { (m.y + m.h - height, m.y + m.h) };
-        let edge = if top { ABE_TOP } else { ABE_BOTTOM };
-        let strip = [self.hwnd as i64, edge as i64, m.x as i64, from as i64, (m.x + m.w) as i64, to as i64];
-        ask(move || send_out(strip));
+    pub fn set(&mut self, m: &crate::util::Monitor, top: bool, height: i32) {
+        let wanted = Bounds::new(m, top, height);
+        if self.wanted == Some(wanted) {
+            return;
+        }
+        self.retries = 0;
+        let first = self.wanted.replace(wanted).is_none();
+        self.place(wanted, first);
+    }
+
+    /// Explorer can forget an appbar or reset rcWork after accepting ABM_SETPOS.
+    /// Returns true just once when a new reservation has settled.
+    pub fn check(&mut self, m: &crate::util::Monitor) -> bool {
+        let Some(wanted) = self.wanted else { return false };
+        if self.pending.load(SeqCst) || self.check_at.is_some_and(|t| t > Instant::now()) {
+            return false;
+        }
+        let screen = RECT { left: m.x, top: m.y, right: m.x + m.w, bottom: m.y + m.h };
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !unsafe { GetMonitorInfoW(HMONITOR(m.id as _), &mut info) }.as_bool() || info.rcMonitor != screen {
+            return false;
+        }
+        if wanted.reserved(info.rcWork) {
+            self.retries = 0;
+            return self.check_at.take().is_some();
+        }
+        self.retries = (self.retries + 1).min(3);
+        self.place(wanted, true);
+        false
+    }
+
+    fn place(&mut self, wanted: Bounds, register: bool) {
+        // Slider changes can queue many sizes while Explorer is busy. The newest wins.
+        self.pending.store(false, SeqCst);
+        self.pending = Arc::new(AtomicBool::new(true));
+        let pending = self.pending.clone();
+        let (hwnd, message) = (self.hwnd, self.message);
+        self.check_at = Some(Instant::now() + Duration::from_millis([300, 1000, 4000, 15000][self.retries]));
+        ask(move || {
+            // The next size still needs this registration if it supersedes the first placement.
+            if register {
+                let mut d = data(crate::util::hwnd(hwnd));
+                d.uCallbackMessage = message;
+                unsafe { SHAppBarMessage(ABM_NEW, &mut d) };
+            }
+            if pending.load(SeqCst) {
+                let r = wanted.rect;
+                send_out([hwnd as i64, wanted.edge as i64, r.left as i64, r.top as i64, r.right as i64, r.bottom as i64]);
+                pending.store(false, SeqCst);
+            }
+        });
     }
 }
 impl Drop for Strip {
     fn drop(&mut self) {
+        self.pending.store(false, SeqCst);
         let h = self.hwnd;
         ask(move || {
             unsafe { SHAppBarMessage(ABM_REMOVE, &mut data(crate::util::hwnd(h))) };
@@ -230,18 +313,51 @@ fn send_out(strip: [i64; 6]) {
 }
 /// The other process: window, edge, left, top, right, bottom. The window must have its `Strip` already.
 pub fn place(args: &[String]) {
-    let n: Vec<i64> = args.iter().filter_map(|a| a.parse().ok()).collect();
-    let [h, edge, left, top, right, bottom] = n[..] else { return };
-    let mut d = data(crate::util::hwnd(h as isize));
-    d.uEdge = edge as u32;
-    d.rc = RECT { left: left as i32, top: top as i32, right: right as i32, bottom: bottom as i32 };
-    // No ABM_QUERYPOS: the bar's place is fixed, only the reservation matters.
+    let [h, edge, left, top, right, bottom] = args else { return };
+    let (Ok(h), Ok(edge)) = (h.parse(), edge.parse()) else { return };
+    let (Ok(left), Ok(top), Ok(right), Ok(bottom)) = (left.parse(), top.parse(), right.parse(), bottom.parse()) else { return };
+    if h == 0 || !matches!(edge, ABE_TOP | ABE_BOTTOM) || left >= right || top >= bottom {
+        return;
+    }
+    let wanted = Bounds { edge, rect: RECT { left, top, right, bottom } };
+    let mut d = data(crate::util::hwnd(h));
+    d.uEdge = edge;
+    d.rc = wanted.rect;
+    if unsafe { SHAppBarMessage(ABM_QUERYPOS, &mut d) } == 0 {
+        return;
+    }
+    let Some(rect) = wanted.fit(d.rc) else { return };
+    d.rc = rect;
     unsafe { SHAppBarMessage(ABM_SETPOS, &mut d) };
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn strip_uses_physical_bounds_on_each_monitor_and_detects_lost_space() {
+        let m = crate::util::Monitor { id: 1, x: -1920, y: -360, w: 1920, h: 1080, scale: 1.5, name: String::new(), primary: false };
+        let screen = RECT { left: -1920, top: -360, right: 0, bottom: 720 };
+        let top = Bounds::new(&m, true, 68);
+        let bottom = Bounds::new(&m, false, 68);
+        assert_eq!(top.rect, RECT { bottom: -292, ..screen });
+        assert_eq!(bottom.rect, RECT { top: 652, ..screen });
+        for bounds in [top, bottom] {
+            assert!(!bounds.reserved(screen));
+            assert_eq!(bounds.fit(screen), Some(bounds.rect));
+        }
+        let work = RECT { top: -292, bottom: 652, ..screen };
+        assert!(top.reserved(work) && bottom.reserved(work));
+        assert!(!top.reserved(RECT { top: -293, ..work }));
+        assert!(!bottom.reserved(RECT { bottom: 653, ..work }));
+        assert!(bottom.reserved(RECT { bottom: 640, ..work }));
+        assert_eq!(top.fit(work), None);
+        assert_eq!(bottom.fit(work), None);
+        let partial = RECT { top: -358, bottom: 718, ..screen };
+        assert_eq!(top.fit(partial), Some(RECT { bottom: -292, ..partial }));
+        assert_eq!(bottom.fit(partial), Some(RECT { top: 652, ..partial }));
+    }
+
     #[test]
     fn nobody_waits_for_an_explorer_that_does_not_answer() {
         let (tx, rx) = channel::<()>();

@@ -1,4 +1,5 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
+pub mod ai;
 pub mod bar;
 pub mod calendar;
 pub mod clips;
@@ -88,10 +89,11 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY | NOTES | TIMER | KEYBOARD | SECONDS,
         What::Island(I::Tray) => TRAY | ICONS,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS | EDIT | STATS | LIMITS | TIMER | MEDIA,
-        What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS | LIMITS | CLOCK,
+        What::Island(I::Memory) => STATS | LIMITS | CLOCK | ICONS,
+        What::Island(I::Cpu | I::Disk | I::Network) => STATS | LIMITS | CLOCK,
         What::Island(I::Bluetooth) | What::Widget(I::Bluetooth) => NET | CLOCK,
         What::Widget(I::Memory | I::Cpu | I::Disk | I::Network) => STATS | LIMITS | CLOCK | ICONS,
-        What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
+        What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK | ICONS,
         What::Island(I::Media) | What::Widget(I::Media) => MEDIA | ICONS | VIEW,
         What::Island(I::Timer) | What::Widget(I::Timer) => TIMER | EDIT | VIEW,
         What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
@@ -112,6 +114,7 @@ pub fn topics(w: &What) -> u32 {
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
         What::Settings(Page::Widgets) => VIEW | EDIT | ICONS | STATS | LIMITS,
+        What::Settings(Page::Ai) => VIEW | EDIT | ICONS | CLOCK | LIMITS,
         What::Settings(Page::SystemTray) => VIEW | EDIT | ICONS | TRAY | CLOCK | SECONDS | NET,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
     }

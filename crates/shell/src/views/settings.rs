@@ -1,13 +1,12 @@
 //! Settings pages use a measured list and a fixed header for preview and undo.
-use super::bar::{limit, utc};
 use crate::editor::{Command, Control, Swatch};
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::*;
 use smooth_core::date::minutes;
-use smooth_core::i18n::{plural, tr};
+use smooth_core::i18n::tr;
 use smooth_core::release::Version;
-use smooth_core::usage::seats;
+use smooth_core::usage::Brand;
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
 
@@ -135,9 +134,9 @@ impl List<'_, '_, '_> {
     }
     /// Inline controls use the padded content area. A switch uses the entire card.
     fn row(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
-        self.card(title, sub, ctl).map(|r| r.inset(ROW_PAD, 0.0))
+        self.card(title, sub, ctl, None).map(|r| r.inset(ROW_PAD, 0.0))
     }
-    fn card(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
+    fn card(&mut self, title: &str, sub: &str, ctl: f32, brand: Option<Brand>) -> Option<Rect> {
         let r = self.a.cut_top(if sub.is_empty() { 50.0 } else { 62.0 }).inset(0.0, 3.0);
         if self.dry {
             return None;
@@ -145,7 +144,11 @@ impl List<'_, '_, '_> {
         let c = self.ui.c;
         self.highlight(title, r);
         self.ui.p.fill(r, ROW_RADIUS, c.card);
-        let q = r.inset(ROW_PAD, 0.0);
+        let mut q = r.inset(ROW_PAD, 0.0);
+        if let Some(brand) = brand {
+            super::ai::avatar(self.ui, q.cut_left(28.0).center(28.0, 28.0), brand, self.ui.st.cfg.ai.openai);
+            q.cut_left(11.0);
+        }
         let w = q.w - ctl - 14.0;
         if sub.is_empty() {
             self.ui.text(title, rect(q.x, q.y, w, q.h), 13.5, 400, c.text);
@@ -159,14 +162,17 @@ impl List<'_, '_, '_> {
         self.switch(title, sub, on, Act::Set(Rc::new(f)));
     }
     fn switch(&mut self, title: &str, sub: &str, on: bool, act: Act) {
-        if let Some(r) = self.card(title, sub, 44.0) {
+        if let Some(r) = self.card(title, sub, 44.0, None) {
             self.ui.toggle(r, ROW_PAD, ROW_RADIUS, on, title, act);
         }
     }
     fn pick(&mut self, title: &str, sub: &str, items: &[Pick]) {
+        self.pick_with_logo(title, sub, items, None);
+    }
+    fn pick_with_logo(&mut self, title: &str, sub: &str, items: &[Pick], brand: Option<Brand>) {
         let w = items.iter().map(|i| self.ui.p.measure(i.0, 12.5, 600)).fold(0.0, f32::max) + 26.0;
         let w = (w * items.len() as f32).min((self.a.w - 2.0 * ROW_PAD) * 0.62);
-        let Some(q) = self.row(title, sub, w) else { return };
+        let Some(q) = self.card(title, sub, w, brand).map(|r| r.inset(ROW_PAD, 0.0)) else { return };
         let r = rect(q.right() - w, q.cy() - 17.0, w, 34.0);
         let v: Vec<_> = items.iter().map(|(l, on, f)| (l.to_string(), *on, Act::Set(f.clone()))).collect();
         let from = self.ui.out.spots.len();
@@ -262,6 +268,8 @@ macro_rules! picks {
         &[$(($label, $cur == $val, Rc::new(|c: &mut Config| c.$a.$b = $val) as Change)),+]
     };
 }
+
+mod limits;
 
 pub fn island_name(i: Island) -> &'static str {
     match i {
@@ -407,6 +415,10 @@ fn order_rows(l: &mut List) {
     }
 }
 
+fn home_popups(l: &mut List) {
+    l.toggle(tr("Home popups"), tr("Volume, notifications, screenshots and login codes"), l.ui.st.cfg.bar.home_tile.popups_enabled(), |c| c.bar.home_tile.toggle_popups());
+}
+
 fn rows(l: &mut List, p: Page) {
     if find::active(l.ui.st) {
         return find::rows(l);
@@ -481,6 +493,7 @@ fn rows(l: &mut List, p: Page) {
             let home_tile = &cfg.bar.home_tile;
             l.section(tr("Home"));
             l.switch(tr("Show Home tile"), "", home_tile.mode != HomeMode::Hidden, Act::Set(Rc::new(|c| c.bar.home_tile.toggle())));
+            home_popups(l);
             if home_tile.mode != HomeMode::Hidden {
                 l.pick(
                     tr("Home display"),
@@ -510,18 +523,17 @@ fn rows(l: &mut List, p: Page) {
             } else {
                 l.note(tr("Right-click Start to open Home. The row uses the space of the hidden tile."));
             }
-            if matches!(home_tile.mode, HomeMode::Hidden | HomeMode::Activity) {
+            if home_tile.popups_enabled() && matches!(home_tile.mode, HomeMode::Hidden | HomeMode::Activity) {
                 l.pick(
-                    tr("Short alerts"),
-                    tr("Volume, codes and notifications"),
+                    tr("Popup position"),
+                    "",
                     &[
                         (tr("System tray"), home_tile.transient == Popups::Tray, Rc::new(|c| c.bar.home_tile.transient = Popups::Tray)),
                         (tr("Center"), home_tile.transient == Popups::Center, Rc::new(|c| c.bar.home_tile.transient = Popups::Center)),
-                        (tr("Off"), home_tile.transient == Popups::Off, Rc::new(|c| c.bar.home_tile.transient = Popups::Off)),
                     ],
                 );
             }
-            if !matches!(home_tile.mode, HomeMode::Activity | HomeMode::Hidden) || home_tile.transient != Popups::Off {
+            if home_tile.popups_enabled() {
                 l.adjust(tr("Volume popup"), "", home_tile.volume_ms.into(), Control::VolumeTime, " ms");
             }
             l.button(tr("Home panel"), "", tr("Configure"), Act::Open(What::Settings(Page::Home)));
@@ -563,10 +575,14 @@ fn rows(l: &mut List, p: Page) {
                 tr("Touch the edge of the screen to bring it back"),
                 picks!(cfg.bar.hide, bar.hide; tr("Never") => Hide::Never, tr("When in the way") => Hide::Covered, tr("Always") => Hide::Always),
             );
-            match cfg.bar.hide {
-                Hide::Never => l.toggle(tr("Keep space for the bar"), tr("Maximised windows end above it"), cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true),
-                Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
-                Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
+            if cfg.bar.hide == Hide::Never {
+                let help = if cfg.general.replace_taskbar { tr("Maximised windows leave room for the taskbar") } else { tr("Requires Replace the taskbar in General") };
+                l.toggle(tr("Keep space for the bar"), help, cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true);
+            } else {
+                l.note(tr("Set Hide by itself to Never to reserve space for the taskbar."));
+                if home_tile.popups_enabled() {
+                    l.note(tr("The pill still comes out for notifications, codes and the volume."));
+                }
             }
             l.section(tr("Apps"));
             l.button(tr("Apps and profiles"), tr("Chrome, window groups and click actions"), tr("Configure"), Act::Open(What::Settings(Page::Apps)));
@@ -655,6 +671,7 @@ fn rows(l: &mut List, p: Page) {
         Page::Home => {
             let tile = &cfg.bar.home_tile;
             l.button(tr("Home"), tr("Greeting, icon or hide completely"), tr("Taskbar"), Act::Open(What::Settings(Page::Bar)));
+            home_popups(l);
             l.toggle(tr("Show name in Home panel"), "", tile.panel_name, |c| c.bar.home_tile.panel_name ^= true);
             l.section(tr("Home activity on the bar"));
             l.toggle(tr("Music"), "", tile.player, |c| c.bar.home_tile.player ^= true);
@@ -690,11 +707,14 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Alerts => {
             l.section(tr("Notifications"));
+            home_popups(l);
             l.toggle(tr("Do not disturb"), tr("New ones wait quietly in the home panel"), cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
-            l.toggle(tr("Show in the pill"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
-            l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; "4 s" => 4, "6 s" => 6, "10 s" => 10, "20 s" => 20));
+            if cfg.bar.home_tile.popups_enabled() {
+                l.toggle(tr("Show in the pill"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
+                l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; "4 s" => 4, "6 s" => 6, "10 s" => 10, "20 s" => 20));
+                l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
+            }
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
-            l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
             l.section("T3 Code");
             l.pick(
                 tr("Agents"),
@@ -714,8 +734,9 @@ fn rows(l: &mut List, p: Page) {
         Page::Keys => {
             l.section(tr("Taken over from Windows"));
             l.toggle(tr("Windows key"), tr("Start, Win+1–9, Win+A, Win+B, Win+N, Win+S"), cfg.general.win_key, |c| c.general.win_key ^= true);
-            l.toggle("Alt+Tab", tr("Live window switcher; type to filter, Del closes"), cfg.general.alt_tab, |c| c.general.alt_tab ^= true);
-            l.toggle(tr("Volume keys"), tr("The pill shows the volume instead of the Windows bubble"), cfg.general.media_keys, |c| c.general.media_keys ^= true);
+            l.toggle("Alt+Tab", tr("Type to filter. Hover for × or press Del to close a window."), cfg.general.alt_tab, |c| c.general.alt_tab ^= true);
+            let volume = if cfg.bar.home_tile.popups_enabled() { tr("The pill shows the volume instead of the Windows bubble") } else { tr("Adjust volume with Home popups off") };
+            l.toggle(tr("Volume keys"), volume, cfg.general.media_keys, |c| c.general.media_keys ^= true);
             l.toggle(
                 "Win+V",
                 if cfg.feeds.clipboard { tr("What you copied, with pictures and a search") } else { tr("Needs “Remember what I copy”, under Privacy") },
@@ -745,61 +766,7 @@ fn rows(l: &mut List, p: Page) {
             }
             l.note(tr("While a window that runs as administrator is in front, Windows keeps these keys to itself."));
         }
-        Page::Ai => {
-            l.section(tr("Where the numbers come from"));
-            match st.found.t3 {
-                Some(n) => {
-                    let sub = format!("{} {}", tr("Found:"), plural(n as u64, "account with limits", "accounts with limits", ["konto z limitami", "konta z limitami", "kont z limitami"]));
-                    l.toggle("T3 Code", &sub, cfg.ai.t3, |c| c.ai.t3 ^= true)
-                }
-                None => {
-                    l.row("T3 Code", tr("Not on this PC. It knows the limits of all accounts you use in it"), 0.0);
-                }
-            }
-            if st.claude_ready {
-                l.row("Claude Code", tr("Connected: limits update while you use it"), 0.0);
-            } else {
-                l.button("Claude Code", tr("Reads your limits from its status line, never your account"), tr("Connect"), Act::ClaudeSetup);
-            }
-            l.toggle("Codex", tr("Reads what it writes down on this PC"), cfg.ai.codex, |c| c.ai.codex ^= true);
-            for (i, s) in cfg.ai.sources.iter().enumerate() {
-                let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
-                let sub = match st.found.own.get(i) {
-                    Some(0) => tr("No limits in there").to_string(),
-                    Some(n) => plural(*n as u64, "account with limits", "accounts with limits", ["konto z limitami", "konta z limitami", "kont z limitami"]),
-                    None => String::new(),
-                };
-                let gone = s.clone();
-                l.button(&name, &sub, tr("Remove"), Act::Set(Rc::new(move |c| c.ai.sources.retain(|x| *x != gone))));
-            }
-            l.field(tr("Something else"), tr("A JSON file or an https:// address"), Field::Limits, "C:\\…\\limits.json");
-            l.button(tr("Example of such a file"), tr("Any program or script can write one"), tr("Copy"), Act::Copy(EXAMPLE.into()));
-            if !st.accounts.is_empty() {
-                l.section(tr("Accounts"));
-                for (p, seat) in st.accounts.iter().zip(seats(&cfg.ai, &st.accounts)) {
-                    let used = p.main(cfg.ai.number, utc(st)).map_or(String::new(), |w| limit(&cfg.ai, w.used));
-                    let sub = if p.maker == p.name { used } else { format!("{}, {used}", p.maker) };
-                    let to = |s: Seat| -> Change {
-                        let id = p.id.clone();
-                        Rc::new(move |c: &mut Config| {
-                            c.ai.accounts.insert(id.clone(), s);
-                        })
-                    };
-                    l.pick(&p.name, &sub, &[(tr("On the bar"), Seat::Bar), (tr("In the panel"), Seat::Panel), (tr("Hidden"), Seat::Hidden)].map(|(n, s)| (n, seat == s, to(s))));
-                }
-            }
-            l.section(tr("On the bar"));
-            l.pick(
-                tr("How much to show"),
-                tr("A click always shows everything"),
-                picks!(cfg.ai.detail, ai.detail; tr("Only rings") => Detail::Rings, tr("Numbers") => Detail::Numbers, tr("Names too") => Detail::Names),
-            );
-            l.pick(tr("Numbers and rings show"), "", picks!(cfg.ai.count, ai.count; tr("What is left") => Count::Left, tr("What is used") => Count::Used));
-            l.pick(tr("Which limit"), "", picks!(cfg.ai.number, ai.number; tr("The most used") => Number::Fullest, tr("Session") => Number::Session, tr("Week") => Number::Week));
-            l.toggle(tr("Show this island"), "", cfg.bar.shows(Island::Ai), |c| c.bar.toggle_widget(Island::Ai));
-            l.section(tr("Notifications"));
-            l.toggle(tr("Tell me about my limits"), tr("When one is nearly used up, and when it is back"), cfg.ai.warn, |c| c.ai.warn ^= true);
-        }
+        Page::Ai => limits::rows(l),
         Page::Feeds => {
             l.section(tr("Weather"));
             match &cfg.weather.town {
@@ -839,6 +806,7 @@ fn rows(l: &mut List, p: Page) {
             } else {
                 l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
             }
+            l.note(tr("When enabled, Antigravity checks your quotas online using the account signed in to the agy CLI."));
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {
@@ -861,6 +829,7 @@ fn rows(l: &mut List, p: Page) {
                 l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
             }
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
+            l.button("Lobe Icons", "© 2023 LobeHub · MIT", tr("Copy licence"), Act::Copy(include_str!("../../res/LobeIcons.LICENSE.txt").into()));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
         }
     }

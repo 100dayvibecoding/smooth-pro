@@ -54,7 +54,9 @@ pub enum Msg {
     Towns(Vec<Town>),
     Events(Vec<Event>),
     Github(Vec<(Date, u8, u32)>),
-    Limits(Vec<Plan>, Found),
+    Limits(u64, Vec<Plan>, Found),
+    Claude(u64, crate::install::Claude),
+    Antigravity(u64, Result<Plan, crate::antigravity::Error>),
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
     Fetched(f32),
@@ -358,9 +360,10 @@ pub fn github(link: &Link, user: &str) {
     });
 }
 
-/// Where the status line command leaves what Claude Code told it.
-pub fn claude_file() -> PathBuf {
-    data_dir().join("claude.json")
+/// A status line update should never trigger a Codex scan or a network request.
+pub fn claude(link: &Link, request: u64) {
+    let link = link.clone();
+    thread("claude", move || link.send(Msg::Claude(request, crate::install::claude_limits())));
 }
 fn age(p: &std::path::Path) -> Option<i64> {
     Some(p.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
@@ -388,12 +391,25 @@ pub fn agents(link: &Link) {
         link.send(Msg::Agents(rows.map(|r| smooth_core::agents::agents(&r))));
     });
 }
+/// `Some(true)`: it has ended well. `None`: it is still running after that time.
+pub fn wait(p: &mut std::process::Child, time: Duration) -> Option<bool> {
+    let since = Instant::now();
+    loop {
+        if let Ok(Some(s)) = p.try_wait() {
+            return Some(s.success());
+        }
+        if since.elapsed() > time {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Reads the limits the tools left on this computer, and whatever else the settings name.
-pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
+pub fn limits(link: &Link, cfg: &smooth_core::config::Ai, request: u64) {
     let (link, cfg) = (link.clone(), cfg.clone());
     thread("limits", move || {
-        let f = claude_file();
-        let mut all: Vec<Plan> = std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?)).into_iter().collect();
+        let mut all = Vec::new();
         if cfg.codex {
             all.extend(codex());
         }
@@ -414,15 +430,7 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
             found.own.push(own.len());
             all.extend(own);
         }
-        all = usage::merge(all);
-        // Claude and Codex first, accounts of one service together.
-        let maker: Vec<String> = all.iter().map(|p| p.maker.clone()).collect();
-        all.sort_by_key(|p| match p.id.as_str() {
-            "claude" => 0,
-            "codex" => 1,
-            _ => 2 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
-        });
-        link.send(Msg::Limits(all, found));
+        link.send(Msg::Limits(request, usage::merge(all), found));
     });
 }
 /// A page, asked for at most every five minutes.

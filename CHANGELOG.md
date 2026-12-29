@@ -1,5 +1,33 @@
 # Changes
 
+## 1.0.8 — AI limits, touch scrolling, startup, Taskbar space and Home popups
+
+### English
+
+- Preview four AI limits panels in **Settings → AI limits**. Choose Bars, Rings, Tiles or Compact and set the Taskbar style separately. The AI card in Resources now opens the full panel.
+- Choose circular or square avatars for OpenAI, Claude and Antigravity, with seven OpenAI colour options. The Taskbar, panel and Resource cluster use the same logos.
+- Fixed Claude Code showing as connected before any limits arrived. The Taskbar updates when the status line reports usage. To load a recent local reading, run `/usage` in Claude Code and click **Refresh** in AI limits.
+- Turn on **Antigravity** to check quotas through your signed-in Antigravity CLI. See reset times for each model group and pin Gemini or Claude & GPT to the Taskbar. Automatic picks the group closest to its limit.
+- Swipe up or down with one finger to scroll lists in Start, Settings, Home and Quick Settings. Tap to select an item or drag a slider horizontally to adjust it.
+- Hover over a window in Alt+Tab and click × to close it. Keyboard navigation and selection follow the remaining windows, including filtered results.
+- Turn off **Settings → Notifications → Home popups** to silence volume, notification, screenshot and login code popups. Turning them back on restores the previous position.
+- Smooth Pro now verifies its Windows Startup shortcut, upgrades older shortcuts and waits for Explorer at sign-in. The MSI build remembers the user's startup choice and respects Windows Startup Apps.
+- Fixed a startup race that could leave maximised windows under the Taskbar. Smooth Pro checks each screen after Explorer restarts, after waking and when the work area changes.
+- Cancelling a theme preview now preserves changes to **Keep space for the bar**, auto-hide and Home popups.
+
+### Tiếng Việt
+
+- Vào **Cài đặt → Hạn mức AI** để xem trước bốn kiểu panel gồm Thanh ngang, Vòng tròn, Thẻ và Thu gọn. Bạn có thể chọn riêng kiểu hiển thị trên Taskbar và bấm vào ô AI trong cụm Tài nguyên để mở panel.
+- Chọn logo tròn hoặc vuông cho OpenAI, Claude và Antigravity, cùng bảy màu cho OpenAI. Logo đồng bộ trên Taskbar, panel và cụm Tài nguyên.
+- Sửa lỗi Claude Code báo đã kết nối khi chưa nhận được hạn mức. Taskbar cập nhật khi status line gửi số liệu. Bạn cũng có thể chạy `/usage` trong Claude Code rồi bấm **Làm mới** ở mục Hạn mức AI.
+- Bật **Antigravity** để xem hạn mức qua Antigravity CLI đã đăng nhập. Panel hiển thị thời gian reset của từng nhóm model. Bạn có thể ghim Gemini, Claude & GPT hoặc chọn Tự động để ưu tiên nhóm còn ít hạn mức nhất trên Taskbar.
+- Vuốt dọc bằng một ngón tay để cuộn danh sách trong Start, Cài đặt, Home và Quick Settings. Chạm để chọn mục hoặc kéo ngang thanh trượt để điều chỉnh.
+- Rê chuột lên cửa sổ trong Alt+Tab rồi bấm × để đóng. Khi đang lọc, bạn vẫn có thể dùng phím mũi tên để chọn các cửa sổ còn lại.
+- Tắt **Cài đặt → Thông báo → Popup Home** để ẩn popup âm lượng, thông báo, ảnh chụp màn hình và mã đăng nhập. Khi bật lại, popup trở về vị trí đã chọn.
+- Smooth Pro kiểm tra shortcut trong Startup, cập nhật shortcut cũ và chờ Explorer khi đăng nhập. Bản MSI ghi nhớ lựa chọn **Mở cùng Windows** và tôn trọng cài đặt Startup Apps của Windows.
+- Sửa lỗi cửa sổ phóng to bị Taskbar che khi mới mở app. Smooth Pro kiểm tra lại vùng làm việc trên từng màn hình khi Explorer khởi động lại, máy thức dậy hoặc vùng làm việc thay đổi.
+- Khi hủy hoặc hết thời gian preview giao diện, app giữ lại thay đổi ở **Giữ chỗ cho Taskbar**, **Tự động ẩn** và **Popup Home**.
+
 ## 1.0.7 — Bluetooth device icons
 
 ### English

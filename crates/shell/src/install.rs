@@ -3,6 +3,7 @@
 use crate::win::{call, Call};
 use smooth_core::i18n::tr;
 use smooth_core::store::write_atomic;
+use smooth_core::usage::{self, Plan};
 use smooth_core::APP;
 use smooth_platform::{apps, taskbar, util};
 use std::io::{Read, Write};
@@ -32,17 +33,61 @@ fn wrong(m: impl std::fmt::Display) -> Error {
 }
 
 /// The MSI owns this shortcut's cleanup. It leaves the standalone edition's Run entry alone.
+const STARTUP_NAME: &str = "Smooth Pro.lnk";
+pub const STARTUP: &str = "--startup";
+
 fn startup_link() -> windows::core::Result<PathBuf> {
-    use windows::Win32::UI::Shell::{FOLDERID_Startup, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
-    let dir = unsafe { SHGetKnownFolderPath(&FOLDERID_Startup, KF_FLAG_DEFAULT, None)? };
-    Ok(PathBuf::from(util::take(dir)).join("Smooth Pro.lnk"))
+    use windows::Win32::UI::Shell::{FOLDERID_Startup, SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY};
+    let dir = unsafe { SHGetKnownFolderPath(&FOLDERID_Startup, KF_FLAG_DONT_VERIFY, None)? };
+    Ok(PathBuf::from(util::take(dir)).join(STARTUP_NAME))
 }
 const STARTUP_APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
 
+fn startup_disabled() -> bool {
+    util::reg_bytes(HKEY_CURRENT_USER, STARTUP_APPROVED, STARTUP_NAME).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0))
+}
+
+fn startup_args(link: &Path, program: &Path) -> Option<String> {
+    let (target, args) = apps::link_command(link).ok()?;
+    target.as_os_str().eq_ignore_ascii_case(program.as_os_str()).then_some(args)
+}
+
+fn write_startup(link: &Path, program: &Path) -> Done {
+    if let Some(directory) = link.parent() {
+        std::fs::create_dir_all(directory).map_err(wrong)?;
+    }
+    apps::write_link(link, &program.to_string_lossy(), STARTUP, tr("A shell for Windows 11"))?;
+    if startup_args(link, program).as_deref() != Some(STARTUP) {
+        return Err(wrong(tr("Could not verify the startup shortcut")));
+    }
+    Ok(())
+}
+
+/// Only an installed copy can adopt an older shortcut or repair a saved opt-in.
+/// A disabled entry in Windows Startup Apps always takes precedence.
+pub fn restore_autostart(opted_in: bool) -> bool {
+    let program = exe();
+    let installed = program.as_os_str().eq_ignore_ascii_case(home().join("smooth.exe").as_os_str());
+    if !cfg!(feature = "msi") || !installed || std::env::var_os("SMOOTH_HOME").is_some() || startup_disabled() {
+        return false;
+    }
+    let Ok(link) = startup_link() else { return false };
+    repair_startup(&link, &program, opted_in)
+}
+
+fn repair_startup(link: &Path, program: &Path, opted_in: bool) -> bool {
+    match startup_args(link, program).as_deref() {
+        Some(STARTUP) => true,
+        // Versions through 1.0.7 started the installed copy with no arguments.
+        Some("") => write_startup(link, program).is_ok(),
+        _ if opted_in => write_startup(link, program).is_ok(),
+        _ => false,
+    }
+}
+
 pub fn autostart() -> bool {
     if cfg!(feature = "msi") {
-        let disabled = util::reg_bytes(HKEY_CURRENT_USER, STARTUP_APPROVED, "Smooth Pro.lnk").is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
-        return !disabled && startup_link().is_ok_and(|p| p.is_file());
+        return !startup_disabled() && startup_link().is_ok_and(|p| matches!(startup_args(&p, &exe()).as_deref(), Some("" | STARTUP)));
     }
     let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
     !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some()
@@ -51,11 +96,13 @@ pub fn set_autostart(on: bool) -> Done {
     if cfg!(feature = "msi") {
         let link = startup_link()?;
         if on {
-            apps::write_link(&link, &exe().to_string_lossy(), "", tr("A shell for Windows 11"))?;
-        } else if link.exists() {
-            std::fs::remove_file(&link).map_err(wrong)?;
+            write_startup(&link, &exe())?;
+        } else if let Err(e) = std::fs::remove_file(&link) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(wrong(e));
+            }
         }
-        util::reg_delete(HKEY_CURRENT_USER, STARTUP_APPROVED, "Smooth Pro.lnk");
+        util::reg_delete(HKEY_CURRENT_USER, STARTUP_APPROVED, STARTUP_NAME);
         return Ok(());
     }
     util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
@@ -183,13 +230,29 @@ pub fn failed(e: &Error) {
     }
 }
 
-// Claude Code tells its status line command how much of the limits is used. Being that command
-// is the documented way to know, and needs no access to the user's account.
+// A linked Claude Code can supply limits through its status line or a recent local /usage report.
 
 const FLAG: &str = "--claude-statusline";
 
+fn claude_dir() -> Option<PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR").filter(|p| !p.is_empty()).map(PathBuf::from)
+}
 fn claude_settings() -> PathBuf {
-    std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| folder("USERPROFILE", ".claude")).join("settings.json")
+    claude_dir().unwrap_or_else(|| folder("USERPROFILE", ".claude")).join("settings.json")
+}
+fn claude_profile() -> PathBuf {
+    if let Some(dir) = claude_dir() {
+        return dir.join(".claude.json");
+    }
+    let local = folder("USERPROFILE", ".claude/.claude.json");
+    if local.is_file() {
+        local
+    } else {
+        folder("USERPROFILE", ".claude.json")
+    }
+}
+fn claude_file() -> PathBuf {
+    util::data_dir().join("claude.json")
 }
 /// The status line the user had before, which keeps working.
 fn earlier_line() -> PathBuf {
@@ -215,8 +278,77 @@ fn write_settings(m: serde_json::Map<String, serde_json::Value>) -> Result<(), S
 fn line_of(m: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
     m.get("statusLine")?.get("command")?.as_str()
 }
-pub fn claude_ready() -> bool {
-    read_settings().is_ok_and(|m| line_of(&m).is_some_and(|c| c.contains(FLAG)))
+
+#[derive(Debug, Default, PartialEq)]
+pub enum Claude {
+    #[default]
+    Disconnected,
+    Repair,
+    Waiting,
+    StatusLine(Plan),
+    Cached(Plan),
+}
+
+impl Claude {
+    pub fn linked(&self) -> bool {
+        matches!(self, Self::Waiting | Self::StatusLine(_) | Self::Cached(_))
+    }
+
+    pub fn plan(&self) -> Option<&Plan> {
+        match self {
+            Self::StatusLine(p) | Self::Cached(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    fn from_reports(line: Option<Plan>, cached: Option<Plan>, now: i64) -> Self {
+        let current = |mut p: Plan| {
+            p.windows.retain(|w| w.resets_at > now || w.resets_at == 0 && now.saturating_sub(p.seen) < 3600);
+            (!p.windows.is_empty() && p.seen <= now).then_some(p)
+        };
+        let line = line.and_then(current);
+        let cache = cached.and_then(current);
+        let prefer_cache = cache.as_ref().map(|p| p.seen) > line.as_ref().map(|p| p.seen);
+        let (newest, other) = if prefer_cache { (cache, line) } else { (line, cache) };
+        let Some(mut plan) = newest else { return Self::Waiting };
+        // Either source can report just one period. Keep the other period until its reset.
+        for w in other.into_iter().flat_map(|p| p.windows) {
+            if !plan.windows.iter().any(|n| n.length == w.length) {
+                plan.windows.push(w);
+            }
+        }
+        plan.windows.sort_by_key(|w| w.length);
+        if prefer_cache {
+            Self::Cached(plan)
+        } else {
+            Self::StatusLine(plan)
+        }
+    }
+}
+
+fn targets_this_copy(command: &str, program: &Path) -> bool {
+    let Some(prefix) = command.trim().strip_suffix(FLAG).filter(|s| s.ends_with(char::is_whitespace)) else { return false };
+    let target = prefix.trim().trim_matches(['"', '\'']).replace('\\', "/");
+    target.eq_ignore_ascii_case(&program.to_string_lossy().replace('\\', "/")) || target.eq_ignore_ascii_case(&util::short_path(program).replace('\\', "/"))
+}
+
+fn status_report() -> Option<Plan> {
+    let f = std::fs::File::open(claude_file()).ok()?;
+    let seen = f.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    usage::claude(&std::io::read_to_string(f).ok()?, seen as i64)
+}
+
+/// Only consult Claude Code's own cache after the user has linked this installation.
+pub fn claude_limits() -> Claude {
+    let Ok(settings) = read_settings() else { return Claude::Repair };
+    let Some(command) = line_of(&settings).filter(|cmd| cmd.contains(FLAG)) else { return Claude::Disconnected };
+    if settings["statusLine"]["type"] != "command" || !targets_this_copy(command, &exe()) {
+        return Claude::Repair;
+    }
+    let line = status_report();
+    let now = util::now();
+    let cached = std::fs::read_to_string(claude_profile()).ok().and_then(|s| usage::claude_cache(&s, now));
+    Claude::from_reports(line, cached, now)
 }
 /// Called only when the user asks for it.
 pub fn claude_setup() -> Result<(), String> {
@@ -275,9 +407,17 @@ fn git_bash() -> Option<PathBuf> {
 pub fn claude_line() {
     let mut json = String::new();
     let _ = std::io::stdin().read_to_string(&mut json);
-    let plan = smooth_core::usage::claude(&json, util::now());
-    if plan.is_some() {
-        let _ = write_atomic(&crate::jobs::claude_file(), json.as_bytes());
+    let now = util::now();
+    let plan = usage::claude(&json, now).filter(|p| p.windows.iter().any(|w| w.resets_at == 0 || w.resets_at > now));
+    if let Some(p) = &plan {
+        // Claude Code may redraw the same status line several times during one response.
+        let duplicate = status_report().is_some_and(|last| (0..60).contains(&(now - last.seen)) && last.windows == p.windows);
+        if !duplicate && write_atomic(&claude_file(), usage::claude_report(p).as_bytes()).is_ok() {
+            crate::win::claude_changed();
+        }
+    } else if !json.trim().is_empty() {
+        // /usage can refresh the local cache before the status line gets rate_limits.
+        crate::win::claude_changed();
     }
     if let Ok(line) = std::fs::read_to_string(earlier_line()) {
         let bash = (std::env::var_os("MSYSTEM").is_some() || std::env::var_os("SHELL").is_some()).then(git_bash).flatten();
@@ -300,4 +440,63 @@ pub fn claude_line() {
         out += &format!(" · {} {:.0}%{left}", if w.length < 86400 { "5h" } else { "7d" }, ai.shown(w.used / 100.0) * 100.0);
     }
     println!("{out}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_hook_must_point_to_this_executable() {
+        let program = exe();
+        let long = format!("\"{}\" {FLAG}", program.display());
+        let short = format!("{} {FLAG}", util::short_path(&program).replace('\\', "/"));
+        assert!(targets_this_copy(&long, &program));
+        assert!(targets_this_copy(&short, &program));
+        assert!(!targets_this_copy(&short, &program.with_file_name("other.exe")));
+        assert!(!targets_this_copy(&format!("{long} --other"), &program));
+        assert!(!targets_this_copy(FLAG, &program));
+    }
+
+    #[test]
+    fn claude_chooses_the_newest_report_and_keeps_only_unexpired_periods() {
+        let line = usage::claude(r#"{"rate_limits":{"five_hour":{"used_percentage":20,"resets_at":500},"seven_day":{"used_percentage":6,"resets_at":800}}}"#, 90);
+        let cache = usage::claude(r#"{"rate_limits":{"seven_day":{"used_percentage":9,"resets_at":800}}}"#, 100);
+        assert_eq!(Claude::from_reports(None, None, 120), Claude::Waiting);
+        assert_eq!(Claude::from_reports(line.clone(), cache.clone(), 800), Claude::Waiting);
+        assert_eq!(Claude::from_reports(line.clone(), cache.clone(), 500), Claude::Cached(cache.clone().unwrap()));
+        let Claude::Cached(merged) = Claude::from_reports(line.clone(), cache.clone(), 120) else { panic!() };
+        assert_eq!(merged.windows.iter().map(|w| w.used).collect::<Vec<_>>(), [20.0, 9.0]);
+        let mut fresh = line.unwrap();
+        fresh.seen = 100;
+        assert_eq!(Claude::from_reports(Some(fresh.clone()), cache, 120), Claude::StatusLine(fresh));
+        let no_reset = usage::claude(r#"{"rate_limits":{"five_hour":{"used_percentage":0,"resets_at":null}}}"#, 100);
+        assert!(Claude::from_reports(no_reset.clone(), None, 120).plan().is_some());
+        assert_eq!(Claude::from_reports(no_reset, None, 3700), Claude::Waiting);
+    }
+
+    #[test]
+    fn startup_shortcut_migration_and_repair_respect_opt_in() {
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
+        let dir = std::env::temp_dir().join(format!("smooth-startup-{}", std::process::id()));
+        let link = dir.join(STARTUP_NAME);
+        let program = std::env::current_exe().unwrap();
+        assert!(!repair_startup(&link, &program, false));
+        assert!(!link.exists());
+        assert!(repair_startup(&link, &program, true));
+        assert_eq!(startup_args(&link, &program).as_deref(), Some(STARTUP));
+        let wrong_target = dir.join("old-smooth.exe");
+        assert!(!repair_startup(&link, &wrong_target, false));
+        assert_eq!(startup_args(&link, &program).as_deref(), Some(STARTUP));
+        apps::write_link(&link, &program.to_string_lossy(), "--try", "Smooth Pro").unwrap();
+        assert!(!repair_startup(&link, &program, false));
+        assert!(repair_startup(&link, &program, true));
+        assert_eq!(startup_args(&link, &program).as_deref(), Some(STARTUP));
+        apps::write_link(&link, &program.to_string_lossy(), "", "Smooth Pro").unwrap();
+        assert!(repair_startup(&link, &program, false));
+        assert_eq!(startup_args(&link, &program).as_deref(), Some(STARTUP));
+        std::fs::remove_file(&link).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        unsafe { windows::Win32::System::Com::CoUninitialize() };
+    }
 }

@@ -1,7 +1,7 @@
 //! Updating. The new version is fetched, checked and tried before anything is replaced. The old file
 //! stays next to it, and that old program watches over the first seconds of the new one: if it does not
 //! start, everything goes back to how it was.
-use crate::jobs::{Link, Msg};
+use crate::jobs::{wait, Link, Msg};
 use crate::{guard, win};
 use smooth_core::i18n::tr;
 use smooth_core::release::{self, Memory, Release, LARGEST, REPO};
@@ -10,7 +10,7 @@ use smooth_platform::util::{sha256, thread};
 use smooth_platform::web;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use windows::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS};
 
@@ -138,19 +138,6 @@ fn says(exe: &Path) -> Option<String> {
     }
     let out = p.wait_with_output().ok()?;
     end.filter(|ok| *ok).map(|_| String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-/// `Some(true)`: it has ended well. `None`: it is still running after that time.
-fn wait(p: &mut Child, time: Duration) -> Option<bool> {
-    let since = Instant::now();
-    loop {
-        if let Ok(Some(s)) = p.try_wait() {
-            return Some(s.success());
-        }
-        if since.elapsed() > time {
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
 }
 
 /// The old program, started under its new name: wait for the running copy to end, start the new one,

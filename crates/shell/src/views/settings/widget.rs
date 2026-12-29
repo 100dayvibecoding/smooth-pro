@@ -29,7 +29,7 @@ pub(super) fn rows(l: &mut List) {
         Island::Bluetooth => l.note(tr("Shows connected mouse and headset battery levels when Windows reports them.")),
         Island::Ai => {
             l.button(tr("AI limits"), tr("Accounts, numbers and colours"), tr("Configure"), Act::Open(What::Settings(Page::Ai)));
-            if st.cfg.ai.detail != Detail::Rings {
+            if matches!(st.cfg.ai.detail, Detail::Numbers | Detail::Names) {
                 l.toggle(tr("Time until reset"), "", w.reset_time, |c| c.bar.widgets.reset_time ^= true);
             }
             l.toggle(tr("Hide without data"), "", w.hide_ai, |c| c.bar.widgets.hide_ai ^= true);

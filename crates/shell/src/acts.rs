@@ -163,13 +163,14 @@ impl App {
                 }
             }
             Act::Window(h) => {
-                self.close(false);
+                if self.panel() == Some(&What::Switcher) {
+                    self.end_switch();
+                } else {
+                    self.close(false);
+                }
                 wins::activate(h);
             }
-            Act::CloseWindow(h) => {
-                wins::close(h);
-                self.after(Tick::Windows, 200);
-            }
+            Act::CloseWindow(h) => self.close_window(h),
 
             Act::Media(c) => {
                 if c == media::Cmd::Toggle {
@@ -460,18 +461,24 @@ impl App {
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());
+                } else if cfg!(feature = "msi") {
+                    self.set(|c| c.general.start_with_windows = on);
                 }
                 self.st.autostart = crate::install::autostart();
                 self.dirty |= topic::VIEW;
             }
             Act::ClaudeSetup => {
-                match crate::install::claude_setup() {
-                    Ok(()) => self.say("Claude Code", tr("Connected. The limits appear after its next answer.")),
-                    Err(e) => self.say(tr("That did not work"), &e),
+                if let Err(e) = crate::install::claude_setup() {
+                    self.say(tr("That did not work"), &e);
                 }
-                self.st.claude_ready = crate::install::claude_ready();
-                self.dirty |= topic::VIEW | topic::LIMITS;
+                self.after(Tick::Claude, 0);
             }
+            Act::RefreshClaude => self.after(Tick::Claude, 0),
+            Act::RefreshAi => {
+                self.after(Tick::Claude, 0);
+                self.refresh_antigravity(true);
+            }
+            Act::RefreshAntigravity => self.refresh_antigravity(true),
             Act::LookForUpdate => self.look_for_update(),
             Act::Update => {
                 if cfg!(feature = "msi") {

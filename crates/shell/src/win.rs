@@ -1,5 +1,6 @@
 //! Windows and their messages. A window procedure only writes down what happened; the program
 //! reads it later, so nothing is ever called back in the middle of something else.
+use smooth_core::Rect;
 use smooth_platform::util::{hwnd, id};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -11,6 +12,8 @@ use windows::Win32::System::Power::*;
 use windows::Win32::System::RemoteDesktop::*;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Input::Touch::*;
+use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_POSCHANGED, ABN_STATECHANGE};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +33,7 @@ pub enum Ev {
     /// The mouse was taken away in the middle of a drag.
     Lost,
     Wheel(isize, i32, i32, i32),
+    Pan(isize, Pan),
     Key(u16),
     Shortcut(u8),
     Char(char),
@@ -43,6 +47,7 @@ pub enum Ev {
     Shell(u32, isize),
     Clipboard,
     Settings(u32),
+    WorkArea,
     Display,
     /// Woke up from sleep.
     Resumed,
@@ -54,6 +59,7 @@ pub enum Ev {
     Ending,
     /// Another instance was started with this request.
     Call(Call),
+    ClaudeChanged,
     /// Files or text dragged over a window; `None` when it leaves.
     Drag(isize, Option<(i32, i32)>),
     Drop(isize, Vec<String>, Option<String>),
@@ -67,18 +73,65 @@ pub enum Call {
     Quit = 2,
 }
 
+/// A native pan continues to report screen positions while coasting, even outside the list.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pan {
+    id: u32,
+    y: i32,
+    pub begin: bool,
+    pub end: bool,
+}
+
+impl Pan {
+    /// The previous position belongs to the list, so a new page cannot inherit an old swipe.
+    pub fn delta(self, last: &mut Option<Self>, scale: f32) -> Option<f32> {
+        let from = if self.begin { self.y } else { last.filter(|p| p.id == self.id)?.y };
+        *last = (!self.end).then_some(self);
+        Some((from - self.y) as f32 / scale)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct PanArea {
+    pub window: isize,
+    pub bounds: Rect,
+    pub inertia: bool,
+}
+
 thread_local! {
     static QUEUE: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
     static TEXT_CURSOR: Cell<bool> = const { Cell::new(false) };
     static HIGH: Cell<u16> = const { Cell::new(0) };
     static CALLED: Cell<bool> = const { Cell::new(false) };
     static WATCHED: Cell<isize> = const { Cell::new(0) };
+    static PAN_AREA: Cell<Option<PanArea>> = const { Cell::new(None) };
     static IDS: Cell<[u32; 3]> = const { Cell::new([0; 3]) };
+}
+
+/// Windows asks synchronously, before deciding whether a touch is a click, a drag or a pan.
+pub fn set_pan_area(area: Option<PanArea>) {
+    PAN_AREA.set(area);
+}
+
+fn pan_config(window: isize, at: POINTS) -> GESTURECONFIG {
+    use windows::Win32::System::SystemServices::{GC_PAN, GC_PAN_WITH_GUTTER, GC_PAN_WITH_INERTIA, GC_PAN_WITH_SINGLE_FINGER_HORIZONTALLY, GC_PAN_WITH_SINGLE_FINGER_VERTICALLY};
+    let Some(area) = PAN_AREA.get().filter(|a| a.window == window && a.bounds.contains(at.x.into(), at.y.into())) else {
+        return GESTURECONFIG { dwID: GID_PAN, dwWant: 0, dwBlock: GC_PAN.0 };
+    };
+    let mut want = GC_PAN | GC_PAN_WITH_SINGLE_FINGER_VERTICALLY | GC_PAN_WITH_GUTTER;
+    let mut block = GC_PAN_WITH_SINGLE_FINGER_HORIZONTALLY;
+    if area.inertia {
+        want |= GC_PAN_WITH_INERTIA;
+    } else {
+        block |= GC_PAN_WITH_INERTIA;
+    }
+    GESTURECONFIG { dwID: GID_PAN, dwWant: want.0, dwBlock: block.0 }
 }
 
 pub const WAKE: u32 = WM_APP + 1;
 /// Callback of the reserved strips.
 pub const STRIP: u32 = WM_APP + 2;
+const CLAUDE_CHANGED: u32 = WM_APP + 3;
 
 pub fn push(e: Ev) {
     QUEUE.with_borrow_mut(|q| {
@@ -150,6 +203,24 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let _ = ScreenToClient(h, &mut p);
                 push(Ev::Wheel(me, (w.0 >> 16) as i16 as i32, p.x, p.y));
             }
+            WM_GESTURENOTIFY => {
+                if let Some(notice) = (l.0 as *const GESTURENOTIFYSTRUCT).as_ref() {
+                    let config = pan_config(me, notice.ptsLocation);
+                    let _ = SetGestureConfig(h, 0, &[config], size_of::<GESTURECONFIG>() as u32);
+                }
+                return DefWindowProcW(h, m, w, l);
+            }
+            WM_GESTURE => {
+                let handle = HGESTUREINFO(l.0 as _);
+                let mut info = GESTUREINFO { cbSize: size_of::<GESTUREINFO>() as u32, ..Default::default() };
+                // DefWindowProc owns the handle for unhandled gestures, including GID_BEGIN and GID_END.
+                if GetGestureInfo(handle, &mut info).is_err() || info.dwID != GID_PAN.0 {
+                    return DefWindowProcW(h, m, w, l);
+                }
+                let _ = CloseGestureInfoHandle(handle);
+                let pan = Pan { id: info.dwInstanceID, y: info.ptsLocation.y.into(), begin: info.dwFlags & GF_BEGIN != 0, end: info.dwFlags & GF_END != 0 };
+                push(Ev::Pan(me, pan));
+            }
             WM_SETCURSOR => {
                 if let Ok(c) = LoadCursorW(None, if TEXT_CURSOR.get() { IDC_IBEAM } else { IDC_ARROW }) {
                     SetCursor(Some(c));
@@ -198,6 +269,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 return DefWindowProcW(h, m, w, l);
             }
             WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
+            WM_SETTINGCHANGE if w.0 as u32 == SPI_SETWORKAREA.0 => push(Ev::WorkArea),
             WM_SETTINGCHANGE => push(Ev::Settings(w.0 as u32)),
             WM_DISPLAYCHANGE | WM_DPICHANGED => push(Ev::Display),
             WM_POWERBROADCAST => match w.0 as u32 {
@@ -226,8 +298,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 }
                 return DefWindowProcW(h, m, w, l);
             }
-            // ABN_FULLSCREENAPP and friends: look at the windows again.
-            STRIP => push(Ev::Shell(4, 0)),
+            // Appbar notifications do not activate a window or raise the taskbar.
+            STRIP => match w.0 as u32 {
+                ABN_POSCHANGED | ABN_STATECHANGE => push(Ev::WorkArea),
+                ABN_FULLSCREENAPP => push(Ev::Shell(0, 0)),
+                _ => {}
+            },
+            CLAUDE_CHANGED => push(Ev::ClaudeChanged),
             _ if m == shell && shell != 0 => push(Ev::Shell(w.0 as u32, l.0)),
             _ if m == explorer && explorer != 0 => push(Ev::Explorer),
             _ if m == call && call != 0 => push(Ev::Call(if w.0 == Call::Quit as usize { Call::Quit } else { Call::Show })),
@@ -410,6 +487,14 @@ pub fn caret(h: isize, x: i32, y: i32, height: i32) {
 pub fn there() -> bool {
     unsafe { FindWindowW(HOST, &home()).is_ok() }
 }
+/// Notify only the shell sharing this data directory, without taking foreground focus.
+pub fn claude_changed() {
+    unsafe {
+        if let Ok(h) = FindWindowW(HOST, &home()) {
+            let _ = PostMessageW(Some(h), CLAUDE_CHANGED, WPARAM(0), LPARAM(0));
+        }
+    }
+}
 /// Send a request to the instance that is already running.
 pub fn call(c: Call) -> Option<u32> {
     unsafe {
@@ -418,5 +503,64 @@ pub fn call(c: Call) -> Option<u32> {
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
         PostMessageW(Some(h), call_message(), WPARAM(c as usize), LPARAM(0)).ok().map(|_| pid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_finger_pan_is_limited_to_the_scrollable_viewport() {
+        use windows::Win32::System::SystemServices::{GC_PAN, GC_PAN_WITH_INERTIA, GC_PAN_WITH_SINGLE_FINGER_HORIZONTALLY, GC_PAN_WITH_SINGLE_FINGER_VERTICALLY};
+        let area = PanArea { window: 35, bounds: smooth_core::rect(-900.0, -200.0, 500.0, 400.0), inertia: true };
+        let touch = POINTS { x: -755, y: -25 };
+        set_pan_area(Some(area));
+        let active = pan_config(35, touch);
+        assert_eq!(active.dwID, GID_PAN);
+        assert_ne!(active.dwWant & GC_PAN_WITH_SINGLE_FINGER_VERTICALLY.0, 0);
+        assert_ne!(active.dwWant & GC_PAN_WITH_INERTIA.0, 0);
+        assert_ne!(active.dwBlock & GC_PAN_WITH_SINGLE_FINGER_HORIZONTALLY.0, 0);
+        assert_eq!(pan_config(36, touch).dwBlock, GC_PAN.0);
+        assert_eq!(pan_config(35, POINTS { x: -755, y: -201 }).dwBlock, GC_PAN.0);
+        assert_eq!(pan_config(35, POINTS { x: -400, y: 10 }).dwBlock, GC_PAN.0);
+        set_pan_area(Some(PanArea { inertia: false, ..area }));
+        let reduced = pan_config(35, touch);
+        assert_ne!(reduced.dwBlock & GC_PAN_WITH_INERTIA.0, 0);
+        assert_eq!(reduced.dwWant & reduced.dwBlock, 0);
+        set_pan_area(None);
+        assert_eq!(pan_config(35, touch).dwBlock, GC_PAN.0);
+    }
+
+    #[test]
+    fn pan_follows_the_finger_and_ignores_late_events_from_previous_lists() {
+        let mut last = None;
+        let start = Pan { id: 8, y: 90, begin: true, end: false };
+        let up = Pan { y: -60, begin: false, ..start };
+        let down = Pan { y: 15, end: true, ..up };
+        assert_eq!(up.delta(&mut last, 1.5), None);
+        assert_eq!(start.delta(&mut last, 1.5), Some(0.0));
+        assert_eq!(up.delta(&mut last, 1.5), Some(100.0));
+        assert_eq!(down.delta(&mut last, 1.5), Some(-50.0));
+        assert!(last.is_none());
+        let next = Pan { id: 9, ..start };
+        assert_eq!(next.delta(&mut last, 2.0), Some(0.0));
+        assert_eq!(down.delta(&mut last, 2.0), None);
+        assert_eq!(Pan { id: 9, ..up }.delta(&mut last, 2.0), Some(75.0));
+    }
+
+    #[test]
+    fn work_area_messages_never_activate_the_taskbar() {
+        for (message, value, expected) in [
+            (STRIP, ABN_POSCHANGED, Ev::WorkArea),
+            (STRIP, ABN_STATECHANGE, Ev::WorkArea),
+            (STRIP, ABN_FULLSCREENAPP, Ev::Shell(0, 0)),
+            (WM_SETTINGCHANGE, SPI_SETWORKAREA.0, Ev::WorkArea),
+            (WM_SETTINGCHANGE, SPI_SETDESKWALLPAPER.0, Ev::Settings(SPI_SETDESKWALLPAPER.0)),
+        ] {
+            unsafe { proc(HWND::default(), message, WPARAM(value as usize), LPARAM(0)) };
+            assert_eq!(next(), Some(expected));
+            assert_eq!(next(), None);
+        }
     }
 }

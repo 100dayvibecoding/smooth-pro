@@ -4,7 +4,7 @@ use crate::state::{Act, Field, Page, State, What};
 use crate::views::topic;
 use smooth_core::appearance::{Paint, Scope};
 use smooth_core::color::Color;
-use smooth_core::config::{Bar, Config, Island, Look, Size, SystemTray};
+use smooth_core::config::{Bar, Config, Hide, Island, Look, Size, SystemTray};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::preset::{BuiltIn, Parts, Preset};
@@ -348,6 +348,24 @@ impl Editor {
         self.undo.push_back(Snapshot::of(was));
     }
 
+    /// A visual preview can stay open while the user visits Taskbar or Notifications.
+    /// These preferences belong to the saved configuration even if the preview expires.
+    pub fn save_bar_settings(&mut self, now: &Bar) -> bool {
+        let Some(saved) = &mut self.baseline else { return true };
+        let b = &mut saved.bar;
+        let h = &now.home_tile;
+        let same_popups = b.home_tile.transient == h.transient && b.home_tile.previous_popup == h.previous_popup && b.home_tile.volume_ms == h.volume_ms;
+        if b.reserve_space == now.reserve_space && b.hide == now.hide && same_popups {
+            return false;
+        }
+        b.reserve_space = now.reserve_space;
+        b.hide = now.hide;
+        b.home_tile.transient = h.transient;
+        b.home_tile.previous_popup = h.previous_popup;
+        b.home_tile.volume_ms = h.volume_ms;
+        true
+    }
+
     /// A pending autosave of an unrelated setting must not commit the preview.
     pub fn for_disk<'a>(&self, c: &'a Config) -> std::borrow::Cow<'a, Config> {
         if let Some(b) = &self.baseline {
@@ -446,7 +464,11 @@ impl App {
                 if let Some(i) = widget {
                     self.st.editor.widget = Some(i);
                 }
-                let mut focus = label;
+                let mut focus = match (page, label) {
+                    (Page::Bar, "Keep space for the bar") if self.st.cfg.bar.hide != Hide::Never => "Hide by itself",
+                    (Page::Bar, "Volume popup") if !self.st.cfg.bar.home_tile.popups_enabled() => "Home popups",
+                    _ => label,
+                };
                 if page == Page::Look {
                     let f = self.st.finish(self.st.editor.scope, monitor);
                     let material = self.st.material(&f);
@@ -577,10 +599,35 @@ mod tests {
         let mut e = Editor::default();
         e.begin(&c);
         BuiltIn::Midnight.make(&c).apply(&mut c, Parts::ALL);
+        assert!(!e.save_bar_settings(&c.bar));
         c.general.name = "keep".into();
         let disk = e.for_disk(&c);
         assert_eq!((&disk.bar, &disk.look), (&saved.bar, &saved.look));
         assert_eq!(disk.general.name, "keep");
         assert_ne!(c.bar, disk.bar);
+    }
+
+    #[test]
+    fn preview_timeout_and_autosave_preserve_space_and_popup_choices() {
+        for keep_space in [false, true] {
+            let mut c = Config::default();
+            c.bar.reserve_space = !keep_space;
+            c.bar.home_tile.transient = smooth_core::config::Popups::Center;
+            let mut e = Editor::default();
+            e.begin(&c);
+            BuiltIn::Midnight.make(&c).apply(&mut c, Parts::ALL);
+            c.bar.reserve_space = keep_space;
+            c.bar.home_tile.toggle_popups();
+            c.bar.home_tile.volume_ms = 2250;
+            assert!(e.save_bar_settings(&c.bar));
+            let disk = e.for_disk(&c).into_owned();
+            e.baseline.take().unwrap().restore(&mut c);
+            assert_eq!(disk, c);
+            assert_eq!(c.bar.reserve_space, keep_space);
+            assert!(!c.bar.home_tile.popups_enabled());
+            assert_eq!(c.bar.home_tile.volume_ms, 2250);
+            c.bar.home_tile.toggle_popups();
+            assert_eq!(c.bar.home_tile.transient, smooth_core::config::Popups::Center);
+        }
     }
 }

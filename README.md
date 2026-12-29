@@ -36,6 +36,9 @@ screen, at the bottom or at the top, with the system tray on the right. It can h
 while a window reaches it: touch the edge of the screen and it comes out from under the pointer, spreading to both
 sides.
 
+To keep maximised windows clear of Smooth Pro, enable *General → Replace the taskbar*, set
+*Taskbar → Hide by itself* to *Never* and turn on *Keep space for the bar*.
+
 Hover over a player on the bar to play, pause or skip tracks from its window preview. Smooth shows the controls the
 player offers to Windows when it can match the app to a single media session. Turn off *Settings → Home panel → Music*
 to hide these controls.
@@ -51,6 +54,9 @@ notification, a volume change, a microphone or camera in use, a login code to co
 - stash: the last things you copied, and files you dropped on the pill, ready to be dragged out again into any program;
 - to-do list, notifications, calendar. “Dentist at 3 pm tomorrow” is enough to add an event.
 
+Turn off *Settings → Notifications → Home popups* to keep Home steady when changing volume, receiving
+notifications or login codes, or taking screenshots. You can still open Home and adjust the volume.
+
 **What you copied** opens with <kbd>Win</kbd>+<kbd>V</kbd>: texts, links, colours, files, and pictures you can actually see.
 Type to search, arrows to choose, and <kbd>Enter</kbd> puts it right where you were typing. What you use often can be kept for good.
 
@@ -63,12 +69,14 @@ closer look and draw on it. If you do nothing, it goes away by itself, and is in
 of their own (`timer 10`, `yt lo-fi`, `gh rust`), and the web. A right click on an app pins it, runs it as administrator, shows where
 its file is, or uninstalls it.
 
-**Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close.
+**Alt+Tab** shows live windows. Type to filter or press a number to jump. Hover over a window and click **×**
+to close it, or press <kbd>Delete</kbd> to close the selected window.
 
-**AI plan limits** of all your accounts are one small mark on the bar, a ring for each that empties as the plan is used,
-quiet until little is left. A click shows how much of every limit is left, when it starts over, and whether it will last at
-this pace. The numbers come from what other programs keep on your computer: [T3 Code](https://github.com/pingdotgg/t3code)
-(every account you use in it), Claude Code, Codex, or [any file or address of your own](#limits-from-anywhere).
+**AI plan limits** show remaining or used percentages and reset times for Codex, Claude Code, Antigravity,
+[T3 Code](https://github.com/pingdotgg/t3code) and [custom sources](#limits-from-anywhere). Click the AI tile or the AI
+card in Resources to see each limit. In *Settings → AI limits*, preview Bars, Rings, Tiles and Compact. Choose Rings,
+Logos, Logo + % or Name + % for the Taskbar independently. Circular or square avatars and seven OpenAI colours carry
+through to the Taskbar, Resources and the panel.
 
 **Agents.** If you let several of them work in T3 Code, the pill can tell you when one is done, has a question or needs your
 permission, and a click opens that thread. Off until you switch it on under *Notifications*.
@@ -141,6 +149,8 @@ Run the `Smooth-Pro-<version>-x64.msi` installer on Windows 11 x64. It installs 
 `%LOCALAPPDATA%\Programs\Smooth Pro`. Open **Smooth Pro** from Start. The package is unsigned and Windows may show
 a warning on first use.
 
+Enable *Settings → General → Start with Windows* to launch Smooth Pro when you sign in.
+
 To build the installer locally, use [Rust](https://rustup.rs) with the x64 MSVC toolchain, the Visual Studio C++ build
 tools and the .NET 10 SDK. In PowerShell at the repository root run
 
@@ -156,7 +166,7 @@ To try the installed program beside the Windows taskbar, run the following in Po
 ```
 
 Quit Smooth from its bar menu before installing a newer MSI. Use *Settings → Apps → Installed apps → Smooth Pro*
-to remove it. Settings, to-dos and events live in `%LOCALAPPDATA%\Smooth` and survive upgrades and removal.
+to remove it. Settings, to-dos and events live in `%LOCALAPPDATA%\Smooth Pro` and survive upgrades and removal.
 
 ## What it costs
 
@@ -186,14 +196,29 @@ program. Other network features depend on what you enable.
 | Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |
-| AI plan limits | the `https://` addresses you add, if any |
+| AI plan limits | the `https://` addresses you add, plus Google quota checks through `agy` if you enable Antigravity |
 
 Login codes are found by looking at notifications on your computer, and stay there. The clipboard list, pictures included, is
-a folder on your computer and nothing else. It can be switched off, and leaves out what password managers mark as private. AI plan limits come from files T3 Code and Codex keep on your computer and from the
-status line of Claude Code, which you can connect in the settings; Smooth never signs in anywhere for them. The pictures of
-people in notifications come from the list of notifications Windows keeps.
+a folder on your computer and nothing else. It can be switched off, and leaves out what password managers mark as private.
+Smooth Pro reads T3 Code and Codex limits from local files. After you connect Claude Code, it reads the status line
+and checks for a recent local `/usage` report for the signed-in account. For optional Antigravity checks, the CLI
+handles sign-in and Smooth Pro keeps the latest quota reading in memory.
+The pictures of people in notifications come from the list of notifications Windows keeps.
 
 ## Limits from anywhere
+
+For **Claude Code**, choose *Settings → AI limits → Claude Code → Connect*. The status line can supply the five-hour
+and seven-day limits after your first response. To check sooner, run `/usage` inside Claude Code in a terminal, then
+choose *Refresh* in Smooth Pro. This rereads local data. Claude Code needs to report percentages for your plan.
+If Smooth Pro moved, choose *Reconnect* to update the command. An existing custom status line still receives its
+original input. [Claude Code status line](https://code.claude.com/docs/en/statusline)
+
+For **Antigravity**, sign in to the Antigravity CLI (`agy` 1.4.8 or later) and enable *Settings → AI limits → Antigravity*.
+This starts off disabled. The panel shows each window with a percentage or both a remaining count and a total in the
+[CLI usage report](https://antigravity.google/docs/cli/commands/usage/). When several groups are available, choose
+*Automatic*, *Gemini* or *Claude & GPT* under *Antigravity on Taskbar*. Automatic shows the tightest limit for the
+selected period. Use the refresh button for an immediate check. You can also add a UTF-8 JSON usage report as a file
+under *Other sources*.
 
 *Settings → AI limits → Something else* takes the path of a JSON file or an `https://` address. Whatever can write this
 can put a limit on the bar:
@@ -236,5 +261,7 @@ The film and the banner above are code too: see [`film`](film).
 
 The program is free software under the [GNU GPL, version 3](LICENSE). `motion`, `shapes` and `compose` can be used in anything, under
 MIT or Apache 2.0. Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4.0.
+OpenAI, Claude and Antigravity icons by [LobeHub](https://github.com/lobehub/lobe-icons), used under the
+[MIT licence](crates/shell/res/LobeIcons.LICENSE.txt).
 
 Smooth is an independent project, not affiliated with or endorsed by Microsoft. Windows is a trademark of Microsoft.

@@ -2,10 +2,9 @@
 use super::bar::*;
 use crate::state::*;
 use crate::ui::*;
-use smooth_core::config::{Count, Island, Seat};
-use smooth_core::date::{span, Date, DAY};
-use smooth_core::i18n::{capital, plural, tr, weekday, weekday_short};
-use smooth_core::usage::{seats, Plan, Window};
+use smooth_core::config::Island;
+use smooth_core::date::{span, Date};
+use smooth_core::i18n::{capital, tr, weekday, weekday_short};
 use smooth_core::{rect, Rect};
 use smooth_platform::media::{Button, Cmd, Player};
 use smooth_platform::wins::Win;
@@ -42,7 +41,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
-            Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
+            Island::Ai => (414.0, (PAD * 2.0 + super::ai::height(st)).min(max).min(620.0)),
             Island::Media => (420.0, 152.0),
             Island::Timer => (410.0, 94.0),
             Island::Github => (400.0, 260.0),
@@ -146,7 +145,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             a.cut_top(6.0);
             ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
         }
-        Island::Ai => limits(ui, a),
+        Island::Ai => super::ai::panel(ui, a),
         Island::Github => github(ui, a),
         Island::Timer => super::home::timer(ui, a),
         Island::Media if st.track.is_some() && !st.cfg.context.presentation => super::home::media(ui, a),
@@ -203,6 +202,7 @@ fn resource_panel(ui: &mut Ui, mut a: Rect) {
         ui.p.icon(card.glyph, rect(r.x + 12.0, r.y + 10.0, 24.0, 20.0), 14.0, c.accent);
         ui.text(&card.label, rect(r.x + 44.0, r.y + 7.0, r.w - 56.0, 18.0), 12.0, 600, c.dim);
         match card.value {
+            ResourceCardValue::Ai => resource_limits(ui, r),
             ResourceCardValue::Text(value) => {
                 ui.right(&value, rect(r.x + 12.0, r.y + 28.0, r.w - 24.0, 20.0), 15.0, 600, load_color(&c, card.fraction.unwrap_or(0.0)));
             }
@@ -223,6 +223,30 @@ fn resource_panel(ui: &mut Ui, mut a: Rect) {
     }
 }
 
+fn resource_limits(ui: &mut Ui, r: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let mut content = r.inset(12.0, 7.0);
+    let mut head = content.cut_top(19.0);
+    ui.p.icon(g::RIGHT, head.cut_right(12.0), 10.0, c.dim);
+    let plans: Vec<_> = on_bar(st).take(3).collect();
+    if plans.is_empty() {
+        ui.text(tr("Open panel"), content, 12.5, 400, c.dim);
+    } else {
+        for ((p, w), mut cell) in plans.iter().zip(content.columns(plans.len(), 6.0)) {
+            super::ai::logo(ui, cell.cut_left(19.0).center(19.0, 19.0), p);
+            cell.cut_left(4.0);
+            let used = w.used / 100.0;
+            if plans.len() == 1 {
+                ui.text(&p.name, cell.cut_left(cell.w - 52.0), 12.5, 500, c.text);
+            }
+            ui.text(&percent(st.cfg.ai.shown(used)), cell, 12.5, 600, if used > 0.8 { load_color(&c, used) } else { c.text });
+        }
+    }
+    let spot = ui.spot(r, tr("AI limits"), 14.0, Act::Open(What::Widget(Island::Ai)));
+    spot.detail = ai_detail(st);
+    spot.tip = (!spot.detail.is_empty()).then(|| spot.detail.clone());
+}
+
 struct ResourceCard {
     label: String,
     value: ResourceCardValue,
@@ -233,6 +257,7 @@ struct ResourceCard {
 enum ResourceCardValue {
     Text(String),
     Network { down: String, up: String },
+    Ai,
 }
 
 fn resource_cards(st: &State) -> Vec<ResourceCard> {
@@ -253,9 +278,8 @@ fn resource_cards(st: &State) -> Vec<ResourceCard> {
         let (down, up) = st.network_rate();
         cards.push(ResourceCard { label: tr("Network").into(), value: ResourceCardValue::Network { down: speed(down), up: speed(up) }, glyph: g::NETWORK, fraction: None });
     }
-    if st.cfg.bar.resource_shows(Island::Ai) {
-        let (value, used) = on_bar(st).next().map_or(("—".into(), 0.0), |(_, w)| (percent(st.cfg.ai.shown(w.used / 100.0)), w.used / 100.0));
-        cards.push(ResourceCard { label: tr("AI limits").into(), value: ResourceCardValue::Text(value), glyph: g::BOLT, fraction: Some(used) });
+    if st.cluster_ai() {
+        cards.push(ResourceCard { label: tr("AI limits").into(), value: ResourceCardValue::Ai, glyph: g::BOLT, fraction: None });
     }
     cards
 }
@@ -347,129 +371,6 @@ fn sky_name(s: smooth_core::feeds::Sky) -> &'static str {
         Rain => tr("Rain"),
         Snow => tr("Snow"),
         Storm => tr("Storm"),
-    }
-}
-
-/// What a limit is on, in words.
-pub fn window_name(w: &Window) -> String {
-    match w.length / DAY {
-        _ if !w.label.is_empty() => &w.label,
-        _ if w.length == 0 => tr("Limit"),
-        0 | 1 => tr("Session"),
-        2..=10 => tr("Week"),
-        _ => tr("Month"),
-    }
-    .to_string()
-}
-/// The accounts of the panel.
-fn plans(st: &State) -> impl Iterator<Item = &Plan> {
-    st.accounts.iter().zip(seats(&st.cfg.ai, &st.accounts)).filter(|x| x.1 != Seat::Hidden).map(|x| x.0)
-}
-const HEAD: f32 = 30.0;
-const LIMIT: f32 = 44.0;
-const LINE: f32 = 20.0;
-/// The worst that is about to happen to an account.
-fn trouble(p: &Plan, now: i64) -> Option<String> {
-    let soon = p.windows.iter().filter(|w| w.used < 99.5).filter_map(|w| Some((w.runs_out(now)?, w)));
-    soon.min_by_key(|s| s.0).map(|(s, w)| format!("{}: {} {}", window_name(w), tr("at this pace runs out in"), span(s)))
-}
-fn plan_height(p: &Plan, now: i64) -> f32 {
-    let lines = trouble(p, now).is_some() as u8 + (p.spare > 0) as u8;
-    26.0 + HEAD + p.windows.len() as f32 * LIMIT + lines as f32 * LINE + 10.0
-}
-fn plans_height(st: &State) -> f32 {
-    plans(st).map(|p| plan_height(p, utc(st))).sum()
-}
-
-fn limits(ui: &mut Ui, mut a: Rect) {
-    let st = ui.st;
-    let gear = rect(a.right() - 26.0, a.y - 3.0, 30.0, 30.0);
-    let what = if st.cfg.ai.count == Count::Left { tr("what is left") } else { tr("what is used") };
-    let w = ui.p.measure(tr("AI limits"), 15.0, 600) + 9.0;
-    ui.text(what, rect(a.x + w, a.y + 1.0, a.w - w - 30.0, 24.0), 12.5, 400, ui.c.faint);
-    title(ui, &mut a, tr("AI limits"), "");
-    ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Ai)));
-    a.cut_top(4.0);
-    if plans(st).next().is_none() {
-        let foot = a.cut_bottom(36.0);
-        ui.empty(a, g::BOLT, tr("No numbers yet"), tr("Choose where they should come from"));
-        ui.button(foot, None, tr("Choose sources"), Kind::Normal, Act::Open(What::Settings(Page::Ai)));
-        return;
-    }
-    ui.out.body = Some((a, plans_height(st)));
-}
-fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
-    let (st, c, now) = (ui.st, ui.c, utc(ui.st));
-    ui.card(r);
-    let mut q = r.inset(15.0, 13.0);
-    let mut h = q.cut_top(HEAD).inset(0.0, 1.0);
-    h.h = 22.0;
-    // The program of that service lends its icon, if it is here.
-    let app = st.apps.iter().find(|a| a.name.eq_ignore_ascii_case(&p.maker)).or_else(|| st.apps.iter().find(|a| a.name.starts_with(&p.maker)));
-    let icon = h.cut_left(22.0);
-    let logo = match p.id.to_ascii_lowercase().as_str() {
-        "claude" => Some("logo:claude"),
-        "codex" => Some("logo:codex"),
-        "openai" | "gpt" => Some("logo:openai"),
-        _ => None,
-    };
-    if let Some(key) = logo {
-        ui.picture(&IconRef::File(key.into()), icon);
-    } else {
-        match app {
-            Some(a) => ui.picture(&IconRef::App(a.id.clone()), icon),
-            None => letter(ui.p, &c, &p.maker, icon),
-        }
-    }
-    h.cut_left(9.0);
-    if now - p.seen > 1800 {
-        let old = format!("{} {}", tr("Last seen"), span(now - p.seen));
-        let w = ui.p.measure(&old, 11.5, 400) + 4.0;
-        ui.right(&old, h.cut_right(w), 11.5, 400, c.faint);
-    }
-    let w = ui.p.measure(&p.name, 14.0, 600).min(h.w) + 7.0;
-    ui.text(&p.name, h.cut_left(w), 14.0, 600, c.text);
-    if p.name != p.maker {
-        ui.text(&p.maker, h, 12.0, 400, c.faint);
-    }
-    for w in &p.windows {
-        let mut l = q.cut_top(LIMIT);
-        let w = w.current(now);
-        let v = w.used / 100.0;
-        let shown = st.cfg.ai.shown(v);
-        let mut t = l.cut_top(20.0);
-        ui.right(&percent(shown), t.cut_right(42.0), 13.0, 600, if v > 0.8 { load_color(&c, v) } else { c.text });
-        let left = w.resets_at - now;
-        let when = match left {
-            _ if w.resets_at == 0 => String::new(),
-            1.. => format!("{} {}", tr("resets in"), span(left)),
-            _ => tr("just reset").into(),
-        };
-        let long = ui.p.measure(&when, 12.0, 400) + 6.0;
-        ui.right(&when, t.cut_right(long), 12.0, 400, c.faint);
-        ui.text(&window_name(&w), t, 13.0, 400, c.dim);
-        let bar = rect(l.x, l.y + 5.0, l.w, 7.0);
-        ui.p.fill(bar, 3.5, load_track(&c, v));
-        if shown > 0.0 {
-            ui.p.fill(rect(bar.x, bar.y, (bar.w * shown.min(1.0)).max(7.0), 7.0), 3.5, load_color(&c, v));
-        }
-        // Where an even pace would be by now.
-        if let Some(g) = w.gone(now) {
-            let x = bar.x + bar.w * st.cfg.ai.shown(g);
-            ui.p.fill(rect(x.clamp(bar.x + 1.0, bar.right() - 3.0), bar.y - 2.0, 2.0, 11.0), 1.0, c.text.alpha(0.55));
-        }
-    }
-    if let Some(t) = trouble(p, now) {
-        ui.text(&t, q.cut_top(LINE), 12.0, 400, c.warn);
-    }
-    if p.spare > 0 {
-        ui.text(
-            &plural(p.spare as u64, "reset left to use", "resets left to use", ["reset do wykorzystania", "resety do wykorzystania", "resetów do wykorzystania"]),
-            q.cut_top(LINE),
-            12.0,
-            400,
-            c.dim,
-        );
     }
 }
 
@@ -701,12 +602,7 @@ pub fn body(ui: &mut Ui, w: &What) {
     let st = ui.st;
     let mut a = ui.p.area();
     if *w == What::Widget(Island::Ai) {
-        let all: Vec<_> = plans(st).cloned().collect();
-        for p in &all {
-            let r = a.cut_top(plan_height(p, utc(st)));
-            plan(ui, rect(r.x, r.y, r.w, r.h - 10.0), p);
-        }
-        return;
+        return super::ai::body(ui);
     }
     if *w != What::Widget(Island::Wallpaper) {
         return;
@@ -737,6 +633,21 @@ mod tests {
             st.players.push(Player { key, app: app.into(), playing: key == 1, can_play_pause: true, can_prev: false, can_next: false });
         }
         st
+    }
+
+    #[test]
+    fn hiding_an_empty_ai_tile_also_hides_an_empty_cluster() {
+        let mut st = example();
+        st.cfg.bar.order = vec![Island::Apps, Island::Ai, Island::Status];
+        st.cfg.bar.resource_cluster = true;
+        st.cfg.bar.widgets.hide_ai = true;
+        assert!(resource_cards(&st).is_empty());
+        assert!(!st.widget_ready(Island::Memory));
+        st.cfg.bar.order.push(Island::Cpu);
+        assert!(st.widget_ready(Island::Memory));
+        assert_eq!(resource_cards(&st).len(), 1);
+        st.cfg.bar.widgets.hide_ai = false;
+        assert_eq!(resource_cards(&st).len(), 2);
     }
 
     #[test]

@@ -86,8 +86,13 @@ pub fn draw(ui: &mut Ui, i: Island) {
         s.alt = Act::Open(What::Menu(Menu::Tile(i)));
         s.detail = detail(st, i);
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
-        // Without words on it, it says them when pointed at.
-        s.tip = (i == Island::Ai && st.cfg.ai.detail == Detail::Rings).then(|| s.detail.clone());
+        // Include the selected model and period even when the tile only shows a percentage.
+        s.tip = match i {
+            Island::Ai => Some(s.detail.clone()),
+            Island::Memory if st.cluster_ai() => Some(ai_detail(st)),
+            _ => None,
+        }
+        .filter(|s| !s.is_empty());
         if i == Island::Pill && a.w < size(st, sh, ctx, i).0 && (st.pill() != Pill::Toast || a.w < 160.0) {
             let label = match st.pill() {
                 Pill::Idle => idle_text(st),
@@ -152,11 +157,7 @@ fn detail(st: &State, i: Island) -> String {
             format!("{} {}, {} {}", tr("Download"), rate(down, u), tr("Upload"), rate(up, u))
         }
         Island::Bluetooth => bluetooth_detail(st),
-        Island::Ai => {
-            let all: Vec<_> = on_bar(st).map(|(p, w)| format!("{} {}", p.name, percent(st.cfg.ai.shown(w.used / 100.0)))).collect();
-            let what = if st.cfg.ai.count == Count::Left && !all.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
-            what + &all.join(", ")
-        }
+        Island::Ai => ai_detail(st),
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
         _ => String::new(),
     }
@@ -212,7 +213,19 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
 /// The AI accounts on the bar, each with the limit that stands for it.
 pub(crate) fn on_bar(st: &State) -> impl Iterator<Item = (&smooth_core::usage::Plan, smooth_core::usage::Window)> {
     let seats = smooth_core::usage::seats(&st.cfg.ai, &st.accounts);
-    st.accounts.iter().zip(seats).filter(|x| x.1 == smooth_core::config::Seat::Bar).filter_map(|(p, _)| Some((p, p.main(st.cfg.ai.number, utc(st))?)))
+    let now = utc(st);
+    st.accounts.iter().zip(seats).filter(|x| x.1 == smooth_core::config::Seat::Bar).filter_map(move |(p, _)| Some((p, p.on_bar(&st.cfg.ai, now)?)))
+}
+
+pub(super) fn ai_detail(st: &State) -> String {
+    let all: Vec<_> = on_bar(st)
+        .map(|(p, w)| {
+            let name = if w.label.is_empty() { p.name.clone() } else { format!("{} ({})", p.name, w.label) };
+            format!("{name} {}", percent(st.cfg.ai.shown(w.used / 100.0)))
+        })
+        .collect();
+    let what = if st.cfg.ai.count == Count::Left && !all.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
+    what + &all.join(", ")
 }
 
 pub fn percent(v: f32) -> String {
@@ -489,8 +502,16 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Status => return super::system_tray::bar(f, st, ctx),
         _ => {}
     }
-    let dense_resources = i == Island::Memory && st.cfg.bar.resource_cluster && st.cfg.bar.compact_widgets;
-    f.gap(if dense_resources { 7.0 } else { 10.0 });
+    let (left, right) = match i {
+        Island::Memory if st.cfg.bar.resource_cluster && st.cfg.bar.compact_widgets => (7.0, 10.0),
+        Island::Ai if st.cfg.ai.detail == Detail::Rings => {
+            let pad = (f.h - 24.0) / 2.0;
+            (pad, pad)
+        }
+        Island::Ai => (10.0, 10.0),
+        _ => (10.0, 14.0),
+    };
+    f.gap(left);
     match i {
         Island::Memory if st.cfg.bar.resource_cluster => resource_cluster(f, st),
         Island::Memory | Island::Cpu => usage(f, st, i == Island::Cpu),
@@ -499,44 +520,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Disk => storage(f, st),
         Island::Network => traffic(f, st),
         Island::Bluetooth => bluetooth(f, st),
-        Island::Ai => {
-            let mut any = false;
-            let cfg = &st.cfg.ai;
-            if cfg.detail == Detail::Rings && on_bar(st).next().is_some() {
-                // One small thing, quiet until a limit is nearly used up. The rest is a click away.
-                f.x = (f.h - 24.0) / 2.0;
-                f.add(24.0, |ui, r| {
-                    for (i, (_, w)) in on_bar(st).take(3).enumerate() {
-                        let v = w.used / 100.0;
-                        ui.p.ring(r.cx(), r.cy(), 10.6 - 3.7 * i as f32, 2.3, cfg.shown(v), if v > 0.8 { load_color(&c, v) } else { c.dim }, load_track(&c, v));
-                    }
-                });
-                f.x += (f.h - 24.0) / 2.0;
-                return;
-            }
-            for (p, w) in on_bar(st) {
-                let v = w.used / 100.0;
-                let shown = cfg.shown(v);
-                f.gap(if any { 12.0 } else { 0.0 });
-                any = true;
-                f.add(20.0, |ui, r| ui.p.ring(r.cx(), r.cy(), 8.5, 3.0, shown, load_color(&c, v), load_track(&c, v)));
-                f.gap(7.0);
-                if cfg.detail == Detail::Names {
-                    f.text(&p.name, 12.5, 400, c.dim);
-                    f.gap(5.0);
-                }
-                f.sized(&percent(shown), "88%", 13.0, 600, c.text);
-                if st.cfg.bar.widgets.reset_time && w.resets_at > utc(st) {
-                    f.gap(5.0);
-                    f.text(&format!("↻ {}", span(w.resets_at - utc(st))), 11.5, 400, c.dim);
-                }
-            }
-            if !any {
-                f.icon(g::BOLT, 14.0, c.dim);
-                f.gap(7.0);
-                f.text(tr("AI limits"), 12.5, 400, c.dim);
-            }
-        }
+        Island::Ai => ai_limits(f, st, false),
         Island::Github => {
             let today = st.github.iter().find(|d| d.0 == day).map_or(0, |d| d.2);
             f.icon(g::CODE, 14.0, c.dim);
@@ -573,7 +557,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         }
         _ => {}
     }
-    f.gap(if dense_resources { 10.0 } else { 14.0 });
+    f.gap(right);
 }
 
 fn divider(f: &mut Flow, dense: bool) {
@@ -658,6 +642,56 @@ fn compact_metric(f: &mut Flow, value: &str, glyph: char, fraction: f32, color: 
     f.sized(value, "88%", 12.5, 600, c.text);
 }
 
+fn ai_limits(f: &mut Flow, st: &State, cluster: bool) {
+    let (cfg, c) = (&st.cfg.ai, f.c);
+    let mut plans = on_bar(st).peekable();
+    if plans.peek().is_none() {
+        f.icon(g::BOLT, 14.0, c.dim);
+        f.gap(if cluster { 4.0 } else { 7.0 });
+        f.text(if cluster { "AI" } else { tr("AI limits") }, 12.5, 400, c.dim);
+        return;
+    }
+    if cfg.detail == Detail::Rings {
+        f.add(24.0, |ui, r| {
+            for (i, (_, w)) in plans.take(3).enumerate() {
+                let v = w.used / 100.0;
+                ui.p.ring(r.cx(), r.cy(), 10.6 - 3.7 * i as f32, 2.3, cfg.shown(v), if v > 0.8 { load_color(&c, v) } else { c.dim }, load_track(&c, v));
+            }
+        });
+        return;
+    }
+    let compact = cluster && st.cfg.bar.compact_widgets;
+    let gap = if compact { 3.0 } else { 5.0 };
+    for (index, (p, w)) in plans.enumerate() {
+        if index > 0 {
+            f.gap(if cfg.detail == Detail::Logos { gap } else { gap * 2.0 });
+        }
+        let v = w.used / 100.0;
+        let shown = cfg.shown(v);
+        let colour = load_color(&c, v);
+        if cfg.detail == Detail::Logos {
+            f.add(27.0, |ui, r| {
+                ui.p.ring(r.cx(), r.cy(), 12.0, 2.0, shown, colour, load_track(&c, v));
+                super::ai::logo(ui, r.center(18.0, 18.0), p);
+            });
+            continue;
+        }
+        let size = if compact { 18.0 } else { 21.0 };
+        f.add(size, |ui, r| super::ai::logo(ui, r.center(size, size), p));
+        f.gap(gap);
+        if cfg.detail == Detail::Names {
+            f.text(&p.name, 12.5, 400, c.dim);
+            f.gap(gap);
+        }
+        f.sized(&percent(shown), "100%", 12.5, 600, if v > 0.8 { colour } else { c.text });
+        let left = w.resets_at - utc(st);
+        if st.cfg.bar.widgets.reset_time && left > 0 {
+            f.gap(gap);
+            f.text(&format!("↻ {}", span(left)), 11.5, 400, c.dim);
+        }
+    }
+}
+
 fn resource_cluster(f: &mut Flow, st: &State) {
     let c = f.c;
     let dense = st.cfg.bar.compact_widgets;
@@ -704,18 +738,11 @@ fn resource_cluster(f: &mut Flow, st: &State) {
         f.sized(&speed(up), "888 KB/s", 11.5, 400, c.text);
         has_previous = true;
     }
-    if st.cfg.bar.resource_shows(Island::Ai) {
+    if st.cluster_ai() {
         if has_previous {
             divider(f, dense);
         }
-        if let Some((_, w)) = on_bar(st).next() {
-            let v = w.used / 100.0;
-            compact_metric(f, &percent(st.cfg.ai.shown(v)), g::BOLT, st.cfg.ai.shown(v), load_color(&c, v), dense);
-        } else {
-            f.icon(g::BOLT, 15.0, c.dim);
-            f.gap(metric_gap);
-            f.text("AI", 12.5, 600, c.dim);
-        }
+        ai_limits(f, st, true);
     }
 }
 
@@ -736,9 +763,11 @@ fn resource_detail(st: &State) -> String {
     if st.cfg.bar.resource_shows(Island::Network) {
         parts.push(format!("↓ {}, ↑ {}", speed(down), speed(up)));
     }
-    if st.cfg.bar.resource_shows(Island::Ai) {
-        let ai = on_bar(st).next().map_or_else(|| "—".into(), |(_, w)| percent(st.cfg.ai.shown(w.used / 100.0)));
-        parts.push(format!("AI {ai}"));
+    if st.cluster_ai() {
+        let ai = ai_detail(st);
+        if !ai.is_empty() {
+            parts.push(ai);
+        }
     }
     parts.join(", ")
 }

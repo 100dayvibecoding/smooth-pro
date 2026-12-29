@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod acts;
+mod antigravity;
 mod app;
 mod clips;
 mod context;
@@ -55,9 +56,12 @@ fn main() {
         }
     };
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    if first == taskbar::PLACE {
+        return taskbar::place(&args[1..]);
+    }
     smooth_core::i18n::set_language(util::system_look().language);
     match first {
-        "" | "--try" => run(first == "--try"),
+        "" | "--try" | install::STARTUP => run(first == "--try", first == install::STARTUP),
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
                 eprintln!("{e}");
@@ -66,7 +70,6 @@ fn main() {
         }
         "--guard" => guard::detach(arg(1).parse().unwrap_or(0)),
         "--watch" => guard::watch(arg(1).parse().unwrap_or(0)),
-        taskbar::PLACE => taskbar::place(&args[1..]),
         "--handover" if !cfg!(feature = "msi") => update::hand_over(arg(1).parse().unwrap_or(0), arg(2), &args[3.min(args.len())..]),
         "--restore" => taskbar::restore(),
         "--quit" if cfg!(feature = "msi") && !arg(1).is_empty() => {
@@ -100,9 +103,12 @@ fn main() {
     }
 }
 
-fn run(trial: bool) {
+fn run(trial: bool, startup: bool) {
     let since = Instant::now();
     while !guard::alone() {
+        if startup {
+            return;
+        }
         // The other copy may be about to end. Then this one takes its place.
         match win::call(win::Call::Show) {
             Some(pid) if !guard::ended(pid, Duration::from_millis(1500)) => return,
@@ -113,6 +119,12 @@ fn run(trial: bool) {
     let var = |k: &str| std::env::var(k).ok();
     let screens = var("SMOOTH_SCREEN").map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));
     let how = app::Run { trial, hands_off: var("SMOOTH_TEST").is_some(), screens };
+    if startup {
+        // Sign-in can run the shortcut before Explorer has created the first taskbar.
+        while since.elapsed() < Duration::from_secs(12) && (taskbar::explorer_bars().is_empty() || util::monitors().is_empty()) {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
     if !trial {
         // A copy that did not end properly may have left the taskbar hidden.
         taskbar::give_back(PATIENCE);

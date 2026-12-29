@@ -284,6 +284,11 @@ impl Overlay {
     pub fn forget_strip(&mut self) {
         self.strip = None;
     }
+    pub fn check_space(&mut self, st: &State) {
+        if self.strip.as_mut().is_some_and(|strip| strip.check(&self.m)) {
+            smooth_platform::wins::refresh_work_area(&st.wins, self.m.id, self.area(st));
+        }
+    }
 
     fn backdrop(&mut self, st: &State, places: &[(Island, Rect)], motion: Motion) -> Result<()> {
         let g = &st.cfg.bar.geometry;

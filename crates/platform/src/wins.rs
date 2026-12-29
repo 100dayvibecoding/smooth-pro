@@ -415,6 +415,27 @@ pub fn reaches(h: isize, monitor: isize, (l, t, r, b): (i32, i32, i32, i32)) -> 
         q.left < r && q.right > l && q.top < b && q.bottom > t
     }
 }
+
+/// Some apps opened before Explorer finished signing in miss the work-area change.
+/// Notify only maximised windows still overlapping a newly confirmed reservation.
+pub fn refresh_work_area(windows: &[Win], monitor: isize, area: (i32, i32, i32, i32)) {
+    let stale = windows.iter().filter(|w| w.monitor == monitor && !w.minimized && unsafe { IsZoomed(hwnd(w.hwnd)).as_bool() } && reaches(w.hwnd, monitor, area) && fullscreen(w.hwnd).is_none());
+    let targets: Vec<_> = stale.map(|w| (w.hwnd, w.pid)).collect();
+    if targets.is_empty() {
+        return;
+    }
+    crate::util::thread("work-area", move || {
+        for (id, owner) in targets {
+            let w = hwnd(id);
+            unsafe {
+                if pid(w) == owner && IsWindowVisible(w).as_bool() && IsZoomed(w).as_bool() && !IsIconic(w).as_bool() && !cloaked(w) {
+                    SendMessageTimeoutW(w, WM_SETTINGCHANGE, WPARAM(SPI_SETWORKAREA.0 as usize), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 150, None);
+                }
+            }
+        }
+    });
+}
+
 /// Windows itself says a full-screen game is running.
 pub fn game_running() -> bool {
     unsafe { SHQueryUserNotificationState().is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN) }

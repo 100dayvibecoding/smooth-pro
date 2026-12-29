@@ -1,4 +1,4 @@
-//! The mouse and the keyboard.
+//! Mouse, touch and keyboard input.
 use crate::acts::At;
 use crate::app::{App, Tick};
 use crate::overlay::{Cargo, Panel, Side, Slot};
@@ -27,6 +27,7 @@ pub enum Grab {
         slot: Slot,
         place: Place,
         label: String,
+        target: Option<isize>,
         button: Button,
         x: f32,
         y: f32,
@@ -86,6 +87,7 @@ impl App {
             // Letting go ourselves also reports this, perhaps after the next press.
             Ev::Lost if !win::captured() => self.let_go(),
             Ev::Wheel(h, d, x, y) => self.wheel(h, d, x, y),
+            Ev::Pan(h, pan) => self.pan(h, pan),
             Ev::Key(k) => self.key_down(k),
             Ev::Char(c) => self.typed(c),
             Ev::Ime { composition, result } => self.ime(composition, result),
@@ -401,12 +403,14 @@ impl App {
         let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, _)| s.clone());
         win::text_cursor(spot.as_ref().is_some_and(|s| s.role == Role::Field));
         // Pointing chooses in the switcher only after the cursor has moved.
-        if let (Some(What::Switcher), Some(Act::Window(w))) = (self.panel(), spot.as_ref().map(|s| &s.act)) {
-            if self.switch_cursor.is_none() {
-                if let Some(i) = self.st.switch.iter().position(|x| x == w).filter(|i| *i != self.st.selected) {
+        if self.panel() == Some(&What::Switcher) && self.switch_cursor.is_none() {
+            let hovered = spot.as_ref().filter(|_| matches!(hit, Some((_, Slot::Sheet, _)))).and_then(|s| window_target(&s.act));
+            if self.st.switch_hover != hovered {
+                self.st.switch_hover = hovered;
+                if let Some(i) = hovered.and_then(|w| self.st.switch.iter().position(|h| *h == w)) {
                     self.st.selected = i;
-                    self.dirty |= topic::VIEW;
                 }
+                self.dirty |= topic::VIEW;
             }
         }
         self.previews(hit, spot.map(|s| (s.act, s.tip)));
@@ -553,7 +557,7 @@ impl App {
                     self.squeeze(n, slot, true);
                 }
                 self.feel(n, slot, place, Some((x, y)));
-                Grab::Press { win: h, slot, place, label: spot.label.clone(), button, x, y, drag: spot.drag.clone(), take: spot.take }
+                Grab::Press { win: h, slot, place, label: spot.label, target: window_target(&spot.act), button, x, y, drag: spot.drag, take: spot.take }
             }
         };
         if self.pressed_tile().is_some() {
@@ -602,13 +606,13 @@ impl App {
         let grab = std::mem::replace(&mut self.grab, Grab::None);
         win::capture(None);
         match grab {
-            Grab::Press { win, slot, place, label, button: b, drag, .. } if win == h && b == button => {
+            Grab::Press { win, slot, place, label, target, button: b, drag, .. } if win == h && b == button => {
                 self.squeeze(n, slot, false);
                 self.feel(n, slot, place, None);
                 let hit = self.screens[n].hit(&self.st, x, y);
                 let Some((spot, from)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
                 // The page may have changed in the meantime; then this is a different button.
-                if hit != Some((slot, Some(place))) || spot.drag != drag || (drag.is_none() && spot.label != label) {
+                if hit != Some((slot, Some(place))) || window_target(&spot.act) != target || spot.drag != drag || (drag.is_none() && spot.label != label) {
                     return;
                 }
                 let at = At { monitor, slot, from, x, y };
@@ -642,7 +646,7 @@ impl App {
                         }
                         Act::App(id) if slot == Slot::Bar(Island::Apps) && self.st.cfg.bar.middle_click_closes => self.act(Act::CloseApp(id), at),
                         Act::App(id) => self.act(Act::NewWindow(id), at),
-                        Act::Window(w) => self.act(Act::CloseWindow(w), at),
+                        Act::Window(w) | Act::CloseWindow(w) => self.act(Act::CloseWindow(w), at),
                         Act::Tray(i) => self.tray_icon(i, at, smooth_platform::tray::Click::Middle),
                         _ if matches!(spot.alt, Act::Open(What::Menu(Menu::Volume))) => self.act(Act::Mute, at),
                         _ => {}
@@ -905,6 +909,39 @@ impl App {
             c.bar.grouping.order = order;
         });
     }
+    /// Only the visible list accepts a one-finger pan. The taskbar and fixed controls keep their drags.
+    pub fn pan_area(&self) -> Option<win::PanArea> {
+        let (n, slot) = self.front()?;
+        let screen = &self.screens[n];
+        let surface = screen.surface(slot)?;
+        let (view, total) = surface.page.out.body?;
+        if total <= view.h {
+            return None;
+        }
+        let local = crate::surface::px(view.offset(surface.rect.x, surface.rect.y), screen.scale);
+        let bounds = local.offset(screen.m.x as f32, screen.m.y as f32);
+        Some(win::PanArea { window: screen.input, bounds, inertia: !self.motion.reduced })
+    }
+
+    fn pan(&mut self, h: isize, pan: win::Pan) {
+        let Some((n, slot)) = self.front() else { return };
+        if self.screens[n].input != h || !matches!(self.grab, Grab::None) {
+            return;
+        }
+        if pan.begin {
+            if self.soft {
+                self.keep_open(h);
+            }
+            self.show_focus(None);
+            self.point(n, None);
+            self.hide_tip();
+        }
+        let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.pan(cx, &s.what, pan));
+        if pan.end {
+            crate::uia::publish(self);
+        }
+    }
+
     fn wheel(&mut self, h: isize, delta: i32, x: i32, y: i32) {
         let Some(n) = self.index(h) else { return };
         let (x, y) = self.screens[n].point(x, y);
@@ -964,8 +1001,12 @@ impl App {
         self.volume_shown();
     }
     fn volume_shown(&mut self) {
-        self.st.volume_until = Some(Instant::now() + Duration::from_millis(self.st.cfg.bar.home_tile.volume_ms.into()));
-        self.dirty |= topic::SOUND | topic::PILL;
+        self.dirty |= topic::SOUND;
+        let tile = &self.st.cfg.bar.home_tile;
+        if tile.popups_enabled() {
+            self.st.volume_until = Some(Instant::now() + Duration::from_millis(tile.volume_ms.into()));
+            self.dirty |= topic::PILL;
+        }
     }
 
     // Text.
@@ -1409,7 +1450,7 @@ impl App {
                 self.volume_shown();
             }
             Key::Switch(back) => {
-                if self.st.switch.is_empty() {
+                if self.switch_all.is_empty() {
                     self.windows();
                     self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
                     self.st.switch = self.switch_all.clone();
@@ -1446,25 +1487,41 @@ impl App {
         self.cancel(Tick::Switcher);
         keys::SWITCHING.store(false, Relaxed);
         self.st.switch.clear();
+        self.st.switch_hover = None;
         self.switch_all.clear();
         if self.panel() == Some(&What::Switcher) {
             self.close(false);
         }
     }
+    /// Keep the selection on the same live window after a close or an external change.
+    pub fn sync_switcher(&mut self) {
+        if self.switch_all.is_empty() {
+            self.end_switch();
+            return;
+        }
+        if retain_selection(&mut self.st.switch, &mut self.st.selected, &self.switch_all) {
+            self.st.switch_hover = None;
+            self.switch_cursor = Some(self.pointer());
+            self.dirty |= topic::VIEW;
+        }
+    }
+
+    pub fn close_window(&mut self, h: isize) {
+        wins::close(h);
+        // A save prompt may cancel the close. Only prune windows when Windows confirms it.
+        self.after(Tick::Windows, 80);
+    }
+
     fn switch_key(&mut self, k: VIRTUAL_KEY) {
         let filter = !self.st.draft(Field::Filter).is_empty();
         match k {
             VK_ESCAPE => return self.end_switch(),
             VK_LEFT => return self.choose(-1),
             VK_RIGHT => return self.choose(1),
-            VK_UP | VK_DOWN => return self.go_switcher(if k == VK_UP { -1.0 } else { 1.0 }),
+            VK_UP | VK_DOWN => return self.go_switcher(k == VK_DOWN),
             VK_DELETE => {
                 if let Some(h) = self.st.switch.get(self.st.selected).copied() {
-                    wins::close(h);
-                    self.st.switch.retain(|x| *x != h);
-                    self.switch_all.retain(|x| *x != h);
-                    self.st.selected = self.st.selected.min(self.st.switch.len().saturating_sub(1));
-                    self.dirty |= topic::VIEW;
+                    self.close_window(h);
                 }
                 return;
             }
@@ -1487,15 +1544,9 @@ impl App {
         self.filter_switcher();
     }
     /// One row up or down.
-    fn go_switcher(&mut self, dy: f32) {
-        let Some((n, slot)) = self.front() else { return };
-        let Some(s) = self.screens[n].surface(slot) else { return };
-        let Some(here) = s.page.out.spots.get(self.st.selected).map(|s| s.r) else { return };
-        let best = s.page.out.spots.iter().enumerate().filter(|(_, s)| (s.r.y - here.y) * dy > 1.0).min_by(|a, b| {
-            let d = |r: &Rect| (r.y - here.y).abs() * 10.0 + (r.cx() - here.cx()).abs();
-            d(&a.1.r).total_cmp(&d(&b.1.r))
-        });
-        if let Some((i, _)) = best {
+    fn go_switcher(&mut self, down: bool) {
+        let Some((n, _)) = self.front() else { return };
+        if let Some(i) = crate::views::switcher::adjacent_row(self.st.switch.len(), self.st.selected, down, self.screens[n].ctx) {
             self.st.selected = i;
             self.dirty |= topic::VIEW;
         }
@@ -1511,6 +1562,8 @@ impl App {
         let v: Vec<isize> = self.switch_all.iter().filter(|h| fits(h)).copied().collect();
         self.st.switch = v;
         self.st.selected = 0;
+        self.st.switch_hover = None;
+        self.switch_cursor = Some(self.pointer());
         self.dirty |= topic::VIEW | topic::EDIT;
         if self.waiting(Tick::Switcher) {
             self.later(Tick::Switcher, 0);
@@ -1587,6 +1640,25 @@ impl App {
     }
 }
 
+/// Different windows can have identical titles, including in presentation mode.
+fn window_target(act: &Act) -> Option<isize> {
+    match act {
+        Act::Window(h) | Act::CloseWindow(h) => Some(*h),
+        _ => None,
+    }
+}
+
+fn retain_selection(visible: &mut Vec<isize>, selected: &mut usize, windows: &[isize]) -> bool {
+    let before = visible.len();
+    let current = visible.get(*selected).copied();
+    visible.retain(|h| windows.contains(h));
+    if before == visible.len() {
+        return false;
+    }
+    *selected = current.and_then(|h| visible.iter().position(|w| *w == h)).unwrap_or_else(|| (*selected).min(visible.len().saturating_sub(1)));
+    true
+}
+
 fn first_tray<'a>(mut spots: impl Iterator<Item = (Place, &'a Act)>) -> Option<Place> {
     spots.find_map(|(p, a)| matches!(a, Act::Tray(_)).then_some(p))
 }
@@ -1623,5 +1695,20 @@ mod tests {
         assert!(pointer_moved(&mut origin, (505, 300)));
         assert_eq!(origin, None);
         assert!(pointer_moved(&mut origin, (500, 300)));
+    }
+
+    #[test]
+    fn closing_a_filtered_window_keeps_selection_on_a_live_window() {
+        let mut visible = vec![10, 30, 40];
+        let mut selected = 1;
+        assert!(!retain_selection(&mut visible, &mut selected, &[10, 20, 30, 40]));
+        assert_eq!(visible[selected], 30);
+        assert!(retain_selection(&mut visible, &mut selected, &[20, 30, 40]));
+        assert_eq!((visible.as_slice(), selected), (&[30, 40][..], 0));
+        assert!(retain_selection(&mut visible, &mut selected, &[20, 40]));
+        assert_eq!(visible[selected], 40);
+        assert!(retain_selection(&mut visible, &mut selected, &[20]));
+        assert!(visible.is_empty());
+        assert_eq!(selected, 0);
     }
 }

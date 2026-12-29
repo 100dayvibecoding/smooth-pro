@@ -200,10 +200,19 @@ The parser accepts any bytes without panicking.
 
 ## Limits and faces
 
-Plan limits are read, never asked for. `core/usage.rs` turns each source into the same accounts: the files T3 Code refreshes in
+Most plan limits come from local files. `core/usage.rs` turns each source into the same accounts: the files T3 Code refreshes in
 `~/.t3/caches` (only the limits; the rest of those files is left alone), the sessions Codex writes down, what Claude Code hands to its status
 line, and files or addresses in a format of our own. The same account from two sources is one account, with the newer numbers. An
 account T3 Code has not refreshed for a day longer than the others is a leftover and is not shown. Numbers, bars and rings say what is left, unless the settings ask for what is used.
+
+The Claude Code status line writes only percentages and reset times, then signals the running shell. A separate
+worker checks the linked executable and reads the local reports on connect, refresh, and the limits timer.
+Claude Code's optional `cachedUsageUtilization` record is accepted for the matching account for one hour after
+the fetch. The newest reading wins for each period. A missing report leaves a prompt to run `/usage`.
+
+Antigravity is opt-in. `shell/antigravity.rs` runs the installed `agy` CLI's usage command on a separate worker. The limits
+timer schedules checks at most once every five minutes, with a manual refresh available. Disabling the source discards
+pending results. The panel shows every group and period, while a saved model group can narrow the Taskbar reading.
 
 The agents of T3 Code come from its database, `userdata/statev2.sqlite`. It is opened read-only and only for the length of one query (3 ms on a
 database of 1.2 GB), because T3 Code replaces the file when it tidies up, and only after its write-ahead log has changed. The query asks for
@@ -273,6 +282,7 @@ Every file is written next to the old one and then swapped in, so a power cut le
 - `smooth --render <view> out.png [light] [pl|vi] [scale=1.5] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `home`,
   `month`, `notes`, `start`, `search`, `clips`, `clips-pictures`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`, `update`, `updating`…
 - Use `taskbar`, `settings-bar` or `menu-disk` to check the taskbar layout. Add `align=left`, `align=center`, `align=right` or `align=apps`, and optionally `pinned` or `compact`.
+- Try `settings-ai`, `widget-ai` or `taskbar` with `ai=bars|rings|tiles|compact` to preview sample quotas. Options include `detail=logos`, `square`, `openai=gpt4` and `cluster`.
 - `smooth --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
   Views can have a value there, such as `pill-volume:0.4` or `search:timer 10`. Pictures and the film are put together from these.
 - `SMOOTH_HOME` is the data folder. Two copies with different folders can run at once.

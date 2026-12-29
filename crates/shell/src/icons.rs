@@ -17,9 +17,13 @@ pub const BIG: &str = "big:";
 
 const CLAUDE_LOGO: &[u8] = include_bytes!("../res/claude.png");
 const OPENAI_LOGO: &[u8] = include_bytes!("../res/openai.png");
+const ANTIGRAVITY_LOGO: &[u8] = include_bytes!("../res/antigravity.png");
 
 /// Slow; runs on a worker thread.
 pub fn load(key: &str) -> Option<Pixels> {
+    if key == "logo:antigravity" {
+        return image::decode(ANTIGRAVITY_LOGO, 96).ok();
+    }
     if key == "logo:claude" {
         return image::decode(CLAUDE_LOGO, 96).ok();
     }

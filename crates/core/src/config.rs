@@ -37,10 +37,10 @@ choice!(
     /// What the numbers and rings of the AI limits stand for.
     Count { Left, Used }
 );
-choice!(
-    /// How much of the AI limits the bar shows: only rings, one inside the other, or also words.
-    Detail { Rings, Numbers, Names }
-);
+choice!(Detail { Rings, Logos, Numbers, Names });
+choice!(LimitLayout { Bars, Rings, Tiles, Compact });
+choice!(AvatarShape { Circle, Square });
+choice!(OpenAiStyle { Normal, Gpt3, Gpt4, Gpt5, O1, Oss, Platform });
 choice!(
     /// Which news of the agents in T3 Code the pill tells: none, only when one cannot go on alone, or also when one is done.
     Agents { Off, Needed, All }
@@ -173,7 +173,7 @@ pub struct Config {
     pub bluetooth: BluetoothCfg,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BluetoothCfg {
     pub devices: BTreeMap<String, BluetoothOverride>,
@@ -184,12 +184,6 @@ pub struct BluetoothCfg {
 pub struct BluetoothOverride {
     pub icon: BluetoothIcon,
     pub label: String,
-}
-
-impl Default for BluetoothCfg {
-    fn default() -> Self {
-        Self { devices: BTreeMap::new() }
-    }
 }
 
 impl Default for BluetoothOverride {
@@ -205,6 +199,8 @@ pub struct General {
     pub name: String,
     pub size: Size,
     pub replace_taskbar: bool,
+    /// A user-enabled MSI startup shortcut may need to be restored after an upgrade.
+    pub start_with_windows: bool,
     pub win_key: bool,
     pub alt_tab: bool,
     pub media_keys: bool,
@@ -492,6 +488,8 @@ pub struct HomeTile {
     pub show_name: bool,
     pub panel_name: bool,
     pub transient: Popups,
+    /// Restore the chosen location when Home popups are enabled again.
+    pub previous_popup: Popups,
     pub volume_ms: u16,
     pub player: bool,
     pub paused: bool,
@@ -509,6 +507,7 @@ impl Default for HomeTile {
             show_name: true,
             panel_name: true,
             transient: Popups::Tray,
+            previous_popup: Popups::Tray,
             volume_ms: 1500,
             player: true,
             paused: true,
@@ -519,6 +518,20 @@ impl Default for HomeTile {
     }
 }
 impl HomeTile {
+    pub fn popups_enabled(&self) -> bool {
+        self.transient != Popups::Off
+    }
+    pub fn toggle_popups(&mut self) {
+        if self.popups_enabled() {
+            self.previous_popup = self.transient;
+            self.transient = Popups::Off;
+        } else {
+            self.transient = match self.previous_popup {
+                Popups::Off => Popups::Tray,
+                location => location,
+            };
+        }
+    }
     pub fn select(&mut self, mode: HomeMode) {
         if self.mode != HomeMode::Hidden {
             self.previous = self.mode;
@@ -837,11 +850,18 @@ pub struct Ai {
     /// Read what T3 Code knows.
     pub t3: bool,
     pub codex: bool,
+    /// Allow the signed-in Antigravity CLI to request quota updates.
+    pub antigravity: bool,
+    /// Empty picks the most constrained group. The panel always shows every group.
+    pub antigravity_group: String,
     /// Files and https addresses with numbers of one's own.
     pub sources: Vec<String>,
     pub number: Number,
     pub count: Count,
     pub detail: Detail,
+    pub layout: LimitLayout,
+    pub avatar: AvatarShape,
+    pub openai: OpenAiStyle,
     pub warn: bool,
     /// By account. For the others see `usage::seats`.
     pub accounts: BTreeMap<String, Seat>,
@@ -854,6 +874,7 @@ impl Default for General {
             name: String::new(),
             size: Size::Normal,
             replace_taskbar: true,
+            start_with_windows: false,
             win_key: true,
             alt_tab: true,
             media_keys: true,
@@ -952,7 +973,21 @@ impl Default for Feeds {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
+        Self {
+            t3: true,
+            codex: true,
+            antigravity: false,
+            antigravity_group: String::new(),
+            sources: vec![],
+            number: Number::Fullest,
+            count: Count::Left,
+            detail: Detail::Rings,
+            layout: LimitLayout::Bars,
+            avatar: AvatarShape::Circle,
+            openai: OpenAiStyle::Normal,
+            warn: true,
+            accounts: BTreeMap::new(),
+        }
     }
 }
 impl Ai {
@@ -1185,6 +1220,37 @@ mod tests {
     }
 
     #[test]
+    fn startup_and_work_area_preferences_round_trip_across_versions() {
+        let mut c = Config::parse("[general]\nreplace_taskbar=true\n[bar]\nhide='never'\nreserve_space=false");
+        assert!(!c.general.start_with_windows);
+        assert!(!c.bar.reserve_space);
+        for on in [true, false] {
+            c.general.start_with_windows = on;
+            c.bar.reserve_space = on;
+            c.repair();
+            let restored = Config::parse(&toml::to_string_pretty(&c).unwrap());
+            assert_eq!(restored.general.start_with_windows, on);
+            assert_eq!(restored.bar.reserve_space, on);
+            assert_eq!(restored.bar.hide, Hide::Never);
+        }
+    }
+
+    #[test]
+    fn home_popup_switch_keeps_its_location_and_reads_existing_settings() {
+        let mut cfg = Config::parse("[bar.home_tile]\nmode='hidden'\ntransient='off'");
+        assert!(!cfg.bar.home_tile.popups_enabled());
+        cfg.bar.home_tile.toggle_popups();
+        assert_eq!(cfg.bar.home_tile.transient, Popups::Tray);
+        cfg.bar.home_tile.transient = Popups::Center;
+        cfg.bar.home_tile.toggle_popups();
+        let mut read = Config::parse(&toml::to_string(&cfg).unwrap());
+        read.bar.home_tile.select(HomeMode::Icon);
+        assert!(!read.bar.home_tile.popups_enabled());
+        read.bar.home_tile.toggle_popups();
+        assert_eq!(read.bar.home_tile.transient, Popups::Center);
+    }
+
+    #[test]
     fn round_trip() {
         let mut c = Config::default();
         c.bar.icons.insert("app".into(), "C:\\x.png".into());
@@ -1343,6 +1409,20 @@ mod tests {
     fn limits_count_down_unless_told_otherwise() {
         let ai = |s: &str| Config::parse(s).ai;
         assert_eq!((ai("").shown(0.25), ai("[ai]\ncount = \"used\"\n").shown(0.25)), (0.75, 0.25));
+    }
+    #[test]
+    fn ai_appearance_round_trips_without_enabling_external_sources_on_upgrade() {
+        let mut cfg = Config::parse("[ai]\ndetail = 'names'\ncount = 'used'\n[ai.accounts]\ncodex = 'panel'");
+        assert_eq!((cfg.ai.detail, cfg.ai.layout, cfg.ai.count), (Detail::Names, LimitLayout::Bars, Count::Used));
+        assert!(!cfg.ai.antigravity);
+        assert_eq!(cfg.ai.accounts["codex"], Seat::Panel);
+        cfg.ai.antigravity = true;
+        cfg.ai.antigravity_group = "Gemini".into();
+        cfg.ai.layout = LimitLayout::Tiles;
+        cfg.ai.avatar = AvatarShape::Square;
+        cfg.ai.openai = OpenAiStyle::Gpt5;
+        cfg.ai.detail = Detail::Logos;
+        assert_eq!(Config::parse(&toml::to_string(&cfg).unwrap()).ai, cfg.ai);
     }
     #[test]
     fn a_broken_file_is_kept() {

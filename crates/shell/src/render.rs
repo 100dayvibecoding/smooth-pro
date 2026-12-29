@@ -6,7 +6,7 @@ use crate::{layout, views};
 use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::config::{Agents, Alignment, Config, Island, Lang};
+use smooth_core::config::{Agents, Alignment, AvatarShape, Config, Detail, Island, Lang, LimitLayout, OpenAiStyle};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
@@ -86,6 +86,42 @@ pub fn run(args: &[String]) -> Result<()> {
         if has("nohome") {
             st.cfg.bar.home_tile.select(smooth_core::config::HomeMode::Hidden);
         }
+        if has("nopopups") {
+            st.cfg.bar.home_tile.transient = smooth_core::config::Popups::Off;
+        }
+        if let Some(style) = val("ai") {
+            st.cfg.ai.layout = match style {
+                "rings" => LimitLayout::Rings,
+                "tiles" => LimitLayout::Tiles,
+                "compact" => LimitLayout::Compact,
+                _ => LimitLayout::Bars,
+            };
+            st.cfg.ai.detail = match val("detail") {
+                Some("logos") => Detail::Logos,
+                Some("names") => Detail::Names,
+                Some("rings") => Detail::Rings,
+                _ => Detail::Numbers,
+            };
+            if has("square") {
+                st.cfg.ai.avatar = AvatarShape::Square;
+            }
+            if let Some(style) = val("openai") {
+                st.cfg.ai.openai = serde_json::from_value(style.into()).unwrap_or(OpenAiStyle::Normal);
+            }
+            st.cfg.bar.resource_cluster = has("cluster");
+            st.cfg.ai.antigravity = true;
+            let now = os::util::now();
+            let budget = |label: &str, used, left, length| Window { label: label.into(), used, resets_at: now + left, length };
+            let windows = vec![
+                budget("Gemini · 5h", 24.0, 5500, 18000),
+                budget("Gemini · 7d", 14.0, 241200, 604800),
+                budget("Claude & GPT · 5h", 64.0, 3200, 18000),
+                budget("Claude & GPT · 7d", 46.0, 154800, 604800),
+            ];
+            let plan = Plan { id: "antigravity".into(), name: "Antigravity".into(), maker: "Antigravity".into(), windows, seen: now, spare: 0 };
+            st.antigravity.plan = Some(plan.clone());
+            st.accounts.push(plan);
+        }
         st.color_fields();
         st.cfg.bar.alignment = match val("align") {
             Some("left") => Alignment::Left,
@@ -96,6 +132,9 @@ pub fn run(args: &[String]) -> Result<()> {
         st.cfg.tray.align_right = has("pinned");
         st.cfg.bar.compact_widgets = has("compact");
         let name = args.first().map_or("bar", |s| s.as_str());
+        if name == "switcher" && has("hover") {
+            st.switch_hover = st.switch.get(st.selected).copied();
+        }
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
             let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| !matches!(a.as_str(), "light" | "pl" | "vi" | "pinned" | "compact") && !a.contains('=')).collect();
@@ -790,6 +829,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         plan("claude", "Claude", "Claude", vec![win("", 58.0, 7200, 18000), win("", 34.0, 4 * 86400, 7 * 86400)], 0),
         plan("codex", "Codex", "Codex", vec![win("", 81.0, 9000, 18000), win("", 61.0, 2 * 86400, 7 * 86400)], 4000),
     ];
+    st.claude = crate::install::Claude::StatusLine(st.accounts[0].clone());
     st.found = crate::jobs::Found { t3: Some(2), own: vec![] };
     st.github = (0..200).map(|i| (day.add(i - 199), [0, 2, 1, 3, 4, 0, 1][(i * i) as usize % 7], (i * i) as u32 % 7 * 2)).map(|(d, l, n)| (d, l, if l == 0 { 0 } else { n.max(1) })).collect();
     for d in 0..7 {

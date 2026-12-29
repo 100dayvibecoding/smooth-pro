@@ -33,6 +33,17 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     ((cols as f32 * w + 2.0 * PAD).max(260.0), n.div_ceil(cols) as f32 * h + 2.0 * PAD + filter)
 }
 
+/// Navigate the window grid, independent of the filter field and the close button.
+pub fn adjacent_row(n: usize, selected: usize, down: bool, ctx: Ctx) -> Option<usize> {
+    let (cols, _, _) = grid(n, ctx);
+    if down {
+        let next = (selected / cols + 1) * cols;
+        (next < n).then(|| (selected + cols).min(n - 1))
+    } else {
+        selected.checked_sub(cols)
+    }
+}
+
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
@@ -47,6 +58,7 @@ pub fn draw(ui: &mut Ui) {
     }
     let (cols, w, h) = grid(st.switch.len(), ui.ctx);
     let left = a.cx() - cols as f32 * w / 2.0;
+    let mut close_button = None;
     for (i, hwnd) in st.switch.iter().enumerate() {
         let Some(win) = st.wins.iter().find(|x| x.hwnd == *hwnd) else { continue };
         let id = st.owner.get(hwnd).cloned().unwrap_or_default();
@@ -59,13 +71,24 @@ pub fn draw(ui: &mut Ui) {
         let s = ui.spot(r, &title, 16.0, Act::Window(*hwnd));
         s.role = Role::Radio(on);
         s.glow = None;
-        let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
-        ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
-        t.cut_left(7.0);
-        if i < 9 {
+        let mut t = rect(r.x + 5.0, r.y + 4.0, (r.w - 10.0).max(0.0), 24.0);
+        if st.switch_hover == Some(*hwnd) {
+            let close = t.cut_right(26.0);
+            ui.p.fill(close, 8.0, c.bad.alpha(0.16));
+            ui.p.icon(g::CLOSE, close, 13.0, c.bad);
+            close_button = Some((close, format!("{} {title}", tr("Close")), *hwnd));
+            t.cut_right(4.0);
+        }
+        if t.w >= 24.0 {
+            ui.picture(&IconRef::App(id.clone()), t.cut_left(26.0).center(17.0, 17.0));
+            t.cut_left(3.0);
+        }
+        if i < 9 && t.w >= 18.0 {
             ui.center(&(i + 1).to_string(), t.cut_right(18.0), 11.0, 600, c.faint);
         }
-        ui.text(&title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+        if t.w > 0.0 {
+            ui.text(&title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+        }
         let shot = rect(r.x + 7.0, r.y + 30.0, r.w - 14.0, r.h - 37.0);
         ui.p.fill(shot, 11.0, c.card);
         if win.minimized || st.cfg.context.presentation {
@@ -73,6 +96,10 @@ pub fn draw(ui: &mut Ui) {
         } else {
             ui.out.thumbs.push((*hwnd, shot));
         }
+    }
+    // Put the button above the card without renumbering the other hit targets on hover.
+    if let Some((r, label, hwnd)) = close_button {
+        ui.spot(r, &label, 8.0, Act::CloseWindow(hwnd));
     }
 }
 
@@ -97,5 +124,16 @@ mod tests {
         let cols = |n| grid(n, ctx).0;
         assert_eq!((cols(1), cols(2), cols(3), cols(4)), (1, 2, 3, 2));
         assert_eq!((cols(5), cols(6), cols(7), cols(8), cols(9)), (3, 3, 4, 4, 3));
+    }
+
+    #[test]
+    fn vertical_selection_tracks_windows_and_the_partial_last_row() {
+        let ctx = Ctx { wrapped: 0, extra: 0, apps: 0, monitor: 1, w: 1920.0, h: 1080.0 };
+        assert_eq!(adjacent_row(0, 0, true, ctx), None);
+        assert_eq!(adjacent_row(5, 0, false, ctx), None);
+        assert_eq!(adjacent_row(5, 0, true, ctx), Some(3));
+        assert_eq!(adjacent_row(5, 2, true, ctx), Some(4));
+        assert_eq!(adjacent_row(5, 4, false, ctx), Some(1));
+        assert_eq!(adjacent_row(5, 4, true, ctx), None);
     }
 }

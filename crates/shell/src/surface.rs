@@ -3,6 +3,7 @@
 use crate::state::{Field, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
+use crate::win::Pan;
 use smooth_compose::glass::{fade, go, scale, zoom};
 use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
 use smooth_compose::play;
@@ -56,6 +57,7 @@ struct Body {
     area: Rect,
     total: f32,
     scroll: f32,
+    pan: Option<Pan>,
     out: Out,
 }
 
@@ -77,7 +79,7 @@ impl Body {
         thumb.SetOpacity(0.0)?;
         clip.Children()?.InsertAtTop(&thumb)?;
         host.Children()?.InsertAtTop(&clip)?;
-        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default() })
+        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, pan: None, out: Out::default() })
     }
     fn paint(&mut self, cx: &Cx, w: &What, again: bool) -> Result<()> {
         let k = cx.scale;
@@ -326,6 +328,7 @@ impl Page {
                     } else if let Some(old) = was {
                         self.drop_part(&old.clip);
                         b.scroll = old.scroll.clamp(0.0, b.limit());
+                        b.pan = old.pan;
                         glide(&b.scroller, 0.0, -(b.scroll * k).round(), None)?;
                     }
                     // It must be in its place before it is seen for the first time.
@@ -752,6 +755,16 @@ impl Page {
             Some(b) => b.go(cx, w, b.scroll + by, spring).map(|_| true),
             None => Ok(false),
         }
+    }
+
+    /// Windows supplies the inertia. Applying the wheel spring here would lag behind the finger.
+    pub fn pan(&mut self, cx: &Cx, w: &What, pan: Pan) -> Result<()> {
+        if let Some(body) = &mut self.body {
+            if let Some(by) = pan.delta(&mut body.pan, cx.scale) {
+                body.go(cx, w, body.scroll + by, None)?;
+            }
+        }
+        Ok(())
     }
 
     fn leave(&self, time: Duration) -> Result<()> {

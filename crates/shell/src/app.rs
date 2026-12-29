@@ -48,6 +48,7 @@ pub enum Tick {
     /// Is anything covering a screen?
     Look,
     Cover,
+    Explorer,
     Tip,
     /// The pointer left a preview.
     Unhover,
@@ -75,6 +76,7 @@ pub enum Tick {
     Calendars,
     Github,
     Limits,
+    Claude,
     Agents,
     /// Is there a new version?
     Update,
@@ -161,6 +163,8 @@ pub struct App {
     pub link: Link,
     rx: Receiver<Msg>,
     host: isize,
+    /// The real shell taskbar, distinct from our notification-area host.
+    explorer: Option<isize>,
     pub to: Services,
     pub screens: Vec<Overlay>,
     pub shown: Shown,
@@ -170,6 +174,9 @@ pub struct App {
     lister: wins::Lister,
     walls: crate::style::Wallpapers,
     wall_request: u64,
+    limits_request: u64,
+    claude_request: u64,
+    file_accounts: Vec<usage::Plan>,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
     /// When T3 Code last wrote something.
@@ -259,8 +266,8 @@ impl App {
         st.stash = store::load(&file("stash.json"));
         st.screen = store::load(&file("screen.json"));
         st.battery = power::battery();
-        st.claude_ready = crate::install::claude_ready();
-        st.autostart = crate::install::autostart();
+        let startup_restored = !run.trial && !run.hands_off && crate::install::restore_autostart(st.cfg.general.start_with_windows);
+        st.autostart = startup_restored || crate::install::autostart();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
@@ -279,6 +286,7 @@ impl App {
             link,
             rx,
             host,
+            explorer: None,
             to,
             screens: vec![],
             shown: Shown::default(),
@@ -289,6 +297,9 @@ impl App {
             walls: HashMap::new(),
             wall_request: 0,
             used_up: HashMap::new(),
+            limits_request: 0,
+            claude_request: 0,
+            file_accounts: Vec::new(),
             agents_at: None,
             hover: None,
             pointer: None,
@@ -330,10 +341,15 @@ impl App {
             quit: false,
         };
         a.tidy();
+        if startup_restored && !a.st.cfg.general.start_with_windows {
+            a.set(|c| c.general.start_with_windows = true);
+        }
         a.look();
         a.windows();
         a.build()?;
         a.take_over();
+        // A maximised app or a full-screen game may already be open at sign-in.
+        a.look_around();
         a.bind_keys();
         // Everything else arrives while the bar is already there.
         wins::watch(a.link.post(Msg::Windows));
@@ -343,9 +359,10 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents] {
             a.at(t, now);
         }
+        a.after(Tick::Look, 500);
         a.arrived();
         if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
@@ -469,6 +486,7 @@ impl App {
             }
         }
         self.check_focus();
+        win::set_pan_area(self.pan_area());
         self.demand();
         crate::uia::publish(self);
     }
@@ -622,10 +640,15 @@ impl App {
                 // Also covers switching layouts when Windows handles all key combinations.
                 if self.visible && !self.game {
                     self.refresh_keyboard(false);
+                    self.check_space();
                 }
                 self.after(Tick::Look, if self.game { 500 } else { 2000 });
             }
-            Tick::Cover => taskbar::cover(),
+            Tick::Cover => {
+                taskbar::cover();
+                self.check_space();
+            }
+            Tick::Explorer => self.check_explorer(),
             Tick::Tip => self.show_tip(),
             Tick::Unhover => {
                 if self.soft {
@@ -688,8 +711,17 @@ impl App {
                 }
             }
             Tick::Limits => {
-                jobs::limits(&self.link, &self.st.cfg.ai);
+                self.limits_request = self.limits_request.wrapping_add(1);
+                jobs::limits(&self.link, &self.st.cfg.ai, self.limits_request);
+                self.after(Tick::Claude, 0);
+                self.refresh_antigravity(false);
                 self.after(Tick::Limits, if self.st.cfg.bar.shows(Island::Ai) { 60_000 } else { 600_000 });
+            }
+            Tick::Claude => {
+                if !self.game {
+                    self.claude_request = self.claude_request.wrapping_add(1);
+                    jobs::claude(&self.link, self.claude_request);
+                }
             }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
                 let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
@@ -779,6 +811,7 @@ impl App {
                 self.after(Tick::Display, 400);
             }
             Ev::Display => self.after(Tick::Display, 400),
+            Ev::WorkArea => self.after(Tick::Look, 250),
             Ev::Resumed => {
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
@@ -790,20 +823,14 @@ impl App {
             Ev::Visible(on) => {
                 self.screen_time();
                 self.visible = on;
+                if on {
+                    self.after(Tick::Look, 250);
+                }
                 self.dirty |= topic::CLOCK;
             }
             Ev::Power => self.power(),
-            Ev::Explorer => {
-                // A new taskbar knows nothing about the old one, nor about our strips.
-                if !self.run.trial {
-                    taskbar::cover_again();
-                }
-                for s in &mut self.screens {
-                    s.forget_strip();
-                }
-                self.reserve();
-                self.after(Tick::Cover, 1500);
-            }
+            // All our windows receive the same broadcast, including when our own tray requests icons.
+            Ev::Explorer => self.after(Tick::Explorer, 100),
             Ev::Ending => {
                 self.screen_time();
                 self.save();
@@ -811,6 +838,7 @@ impl App {
             Ev::Call(Call::Quit) => self.quit(),
             Ev::Shortcut(key) => self.shortcut(key),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
+            Ev::ClaudeChanged => self.after(Tick::Claude, 150),
             Ev::Drop(h, files, text) => self.dropped(h, files, text),
             Ev::Drag(h, at) => self.dragged(h, at),
             Ev::Ask(h, n, a) => self.asked(h, n, a),
@@ -995,9 +1023,9 @@ impl App {
             }
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
             Msg::Windows(wins::Change::Taskbar) => {
-                if !self.run.trial {
+                if self.replacing_taskbar() {
                     taskbar::cover();
-                    self.after(Tick::Cover, 300);
+                    self.after(Tick::Explorer, 100);
                 }
             }
             Msg::Stats(s, top) => {
@@ -1118,12 +1146,29 @@ impl App {
                 st.github = v;
                 self.dirty |= topic::GITHUB;
             }
-            Msg::Limits(accounts, found) => {
-                if st.accounts != accounts || st.found != found {
-                    (st.accounts, st.found) = (accounts, found);
+            Msg::Limits(request, accounts, found) => {
+                if request != self.limits_request {
+                    return;
+                }
+                if st.found != found {
+                    st.found = found;
                     self.dirty |= topic::LIMITS;
                 }
+                self.file_accounts = accounts;
                 self.limits();
+            }
+            Msg::Claude(request, reading) => {
+                if request == self.claude_request && st.claude != reading {
+                    st.claude = reading;
+                    self.dirty |= topic::LIMITS;
+                    self.limits();
+                }
+            }
+            Msg::Antigravity(generation, result) => {
+                if st.antigravity.finish(generation, result) {
+                    self.dirty |= topic::LIMITS;
+                    self.limits();
+                }
             }
             Msg::Release(a) => self.newest(a),
             Msg::Fetched(v) => {
@@ -1284,7 +1329,6 @@ impl App {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
         }
         self.dirty = topic::ALL;
-        self.reserve();
         Ok(())
     }
     /// Screens came, went or changed size.
@@ -1297,6 +1341,7 @@ impl App {
             if self.gfx.recover() {
                 self.restyle();
             }
+            self.check_space();
             return;
         }
         self.cancel_design();
@@ -1311,10 +1356,13 @@ impl App {
         self.cancel(Tick::TileDrag);
         self.gfx.recover();
         if self.build().is_ok() {
-            if self.failed >= GIVE_BACK {
-                self.take_over();
-            }
+            let recover = self.failed >= GIVE_BACK;
             self.failed = 0;
+            if recover {
+                self.take_over();
+            } else {
+                self.reserve();
+            }
         } else {
             self.after(Tick::Display, 2000);
             self.failed += 1;
@@ -1322,6 +1370,8 @@ impl App {
                 // Nothing to show, so nobody should have to do without the real one.
                 keys::stop();
                 tray::stop();
+                self.explorer = None;
+                self.reserve();
                 taskbar::give_back(Duration::ZERO);
             }
         }
@@ -1329,10 +1379,9 @@ impl App {
         self.look_around();
     }
 
-    /// Hide the taskbar, take the keys: whatever the settings say.
-    pub fn take_over(&mut self) {
+    fn take_keys(&self) {
         let g = &self.st.cfg.general;
-        let on = !self.run.trial;
+        let on = !self.run.trial && self.failed < GIVE_BACK;
         keys::WIN.store(on && g.win_key, Relaxed);
         keys::ALT_TAB.store(on && g.alt_tab, Relaxed);
         keys::VOLUME.store(on && g.media_keys, Relaxed);
@@ -1344,24 +1393,70 @@ impl App {
         } else {
             keys::stop();
         }
-        if on && g.replace_taskbar {
-            taskbar::hide();
-            self.after(Tick::Cover, 500);
-            // Better before there is a tray host of ours in between, but not at any price.
-            taskbar::finish(Duration::from_millis(300));
-            tray::start(self.link.post(Msg::Tray));
-        } else if on {
-            tray::stop();
-            taskbar::give_back(Duration::ZERO);
-            self.tray(tray::Event::Icons(Vec::new()));
-        }
-        self.reserve();
     }
+
+    fn take_over(&mut self) {
+        self.take_keys();
+        if self.replacing_taskbar() {
+            self.check_explorer();
+        } else {
+            self.explorer = None;
+            self.reserve();
+            if !self.run.trial {
+                tray::stop();
+                taskbar::give_back(Duration::ZERO);
+                self.tray(tray::Event::Icons(Vec::new()));
+            }
+        }
+    }
+
+    fn replacing_taskbar(&self) -> bool {
+        !self.run.trial && self.failed < GIVE_BACK && self.st.cfg.general.replace_taskbar
+    }
+
+    fn check_explorer(&mut self) {
+        if !self.replacing_taskbar() {
+            return;
+        }
+        let Some(explorer) = taskbar::explorer_bars().into_iter().next().map(util::id) else {
+            self.after(Tick::Explorer, 2000);
+            return;
+        };
+        let previous = self.explorer.replace(explorer);
+        if previous != Some(explorer) {
+            if previous.is_none() || !taskbar::hidden() {
+                taskbar::hide();
+            } else {
+                taskbar::cover_again();
+            }
+            for s in &mut self.screens {
+                s.forget_strip();
+            }
+            // Hide and reserve on the same worker in that order. Give Explorer a chance
+            // to finish before our own tray starts forwarding requests to it.
+            self.reserve();
+            if previous.is_none() {
+                taskbar::finish(Duration::from_millis(300));
+                tray::start(self.link.post(Msg::Tray));
+            }
+        }
+        self.after(Tick::Cover, 500);
+    }
+
+    fn check_space(&mut self) {
+        if !self.visible || self.game || self.failed >= GIVE_BACK {
+            return;
+        }
+        for s in &mut self.screens {
+            s.check_space(&self.st);
+        }
+    }
+
     /// Keep maximised windows off the bar, or keep an eye on whether they reach it.
     fn reserve(&mut self) {
         let c = &self.st.cfg;
         wins::FOLLOW.store(c.bar.hide == Hide::Covered, Relaxed);
-        let on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial;
+        let on = self.replacing_taskbar() && self.explorer.is_some() && c.bar.reserve_space && c.bar.hide == Hide::Never;
         for s in &mut self.screens {
             s.reserve(&self.st, on);
         }
@@ -1407,6 +1502,11 @@ impl App {
         let list = self.lister.list();
         if list != self.st.wins {
             self.dirty |= topic::APPS;
+            if !self.switch_all.is_empty() {
+                self.dirty |= topic::VIEW;
+                self.switch_all.retain(|h| list.iter().any(|w| w.hwnd == *h));
+                self.sync_switcher();
+            }
         }
         self.st.wins = list;
         self.reproject();
@@ -1493,7 +1593,8 @@ impl App {
                 self.pause_game_work();
                 keys::stop();
             } else {
-                self.take_over();
+                self.take_keys();
+                self.check_explorer();
                 self.resume_game_work();
             }
             for s in &self.screens {
@@ -1517,7 +1618,7 @@ impl App {
 
     /// Suspend work that has no visible value while a game owns the screen.
     fn pause_game_work(&mut self) {
-        for tick in [Tick::Stats, Tick::TrayClock, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Update] {
+        for tick in [Tick::Stats, Tick::TrayClock, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Claude, Tick::Agents, Tick::Update] {
             self.cancel(tick);
         }
     }
@@ -1568,7 +1669,7 @@ impl App {
                 revealed: self.revealed == Some(id),
                 used: panel == Some(false) && !shot || panel.is_none() && menu,
                 middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
-                news: pointed || shot || (self.st.home_in_row() || self.st.home_popup()) && self.news(full),
+                news: self.st.cfg.bar.home_tile.popups_enabled() && (pointed || shot || self.news(full)),
             });
             if s.side != side {
                 let from = self.along(&self.screens[n]);
@@ -1675,6 +1776,7 @@ impl App {
             None => self.here(),
         });
         let island = match &what {
+            What::Widget(Island::Ai) if self.st.cfg.bar.resource_cluster => Island::Memory,
             What::Widget(i) => *i,
             What::Overflow => Island::Tray,
             What::Calendar | What::Keyboard | What::Weather | What::Quick(_) => Island::Status,
@@ -1711,6 +1813,7 @@ impl App {
         self.focus = None;
         self.set_field(None);
         if fresh {
+            self.st.switch_hover = None;
             self.switch_cursor = matches!(what, What::Switcher).then(|| self.pointer());
         }
         if fresh || was {
@@ -1782,7 +1885,7 @@ impl App {
                 self.set_field(Some(Field::FindApp));
             }
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
-            What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
+            What::Widget(Island::Ai) | What::Settings(Page::Ai) => self.after(Tick::Limits, 0),
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
                 self.screen_time();
@@ -1812,7 +1915,6 @@ impl App {
                     }
                 }
                 self.st.autostart = crate::install::autostart();
-                self.st.claude_ready = crate::install::claude_ready();
             }
             _ => {}
         }
@@ -1929,21 +2031,26 @@ impl App {
             if let Some(d) = smooth_core::codes::find(&format!("{}\n{}", n.title, n.body)) {
                 let from = if n.title.is_empty() { n.app.clone() } else { n.title.clone() };
                 self.keep(StashKind::Code { code: d.clone(), from: from.clone() });
-                self.st.code = Some(Code { digits: d, from, copied: false, until: Instant::now() + CODE });
-                self.dirty |= topic::PILL;
+                if self.st.cfg.bar.home_tile.popups_enabled() {
+                    self.st.code = Some(Code { digits: d, from, copied: false, until: Instant::now() + CODE });
+                    self.dirty |= topic::PILL;
+                }
                 return;
             }
         }
-        if self.st.cfg.alerts.in_pill && !self.quiet() {
+        if self.st.cfg.bar.home_tile.popups_enabled() && self.st.cfg.alerts.in_pill && !self.quiet() {
             self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender });
             self.dirty |= topic::NOTES;
         }
     }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {
+        crate::uia::announce(self, &format!("{title} {body}"));
+        if !self.st.cfg.bar.home_tile.popups_enabled() {
+            return;
+        }
         let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None };
         self.st.toast = Some(Toast { note: n, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender });
-        crate::uia::announce(self, &format!("{title} {body}"));
         self.dirty |= topic::NOTES;
     }
     /// Whether the tray icons are shown in a panel, which has the keyboard. On the bar they leave it where it is.
@@ -2049,8 +2156,25 @@ impl App {
             }
         }
     }
-    /// Say when a limit is nearly used up, and when it is back.
+    pub fn refresh_antigravity(&mut self, manual: bool) {
+        if self.st.cfg.ai.antigravity && !self.game && self.st.antigravity.refresh(&self.link, manual) {
+            self.dirty |= topic::LIMITS;
+        }
+    }
+
+    /// Combine local and CLI readings, then say when a limit is nearly used up or back.
     fn limits(&mut self) {
+        let mut accounts = self.file_accounts.clone();
+        if let Some(plan) = self.st.claude.plan() {
+            usage::add_reading(&mut accounts, plan.clone());
+        }
+        if let Some(live) = &self.st.antigravity.plan {
+            usage::add_reading(&mut accounts, live.clone());
+        }
+        if self.st.accounts != accounts {
+            self.st.accounts = accounts;
+            self.dirty |= topic::LIMITS;
+        }
         let now = util::now();
         let seats = usage::seats(&self.st.cfg.ai, &self.st.accounts);
         let mut news = vec![];
@@ -2065,7 +2189,7 @@ impl App {
         }
         if self.st.cfg.ai.warn && !self.quiet() {
             for (name, t, w) in news {
-                let what = crate::views::widgets::window_name(&w);
+                let what = crate::views::ai::window_name(&w);
                 let limit = |used| crate::views::bar::limit(&self.st.cfg.ai, used);
                 match t {
                     Turn::NearlyOut if w.resets_at > now => {
@@ -2213,7 +2337,7 @@ impl App {
         if matches!(self.grab, crate::input::Grab::Slide(..)) {
             self.st.editor.sliding = true;
         }
-        if !self.st.editor.previewing()
+        if self.st.editor.save_bar_settings(&now.bar)
             || was.presets != now.presets
             || (smooth_core::config::General { size: now.general.size, ..was.general.clone() }) != now.general
             || was.home != now.home
@@ -2265,15 +2389,29 @@ impl App {
                 self.open(p.what, Some(p.monitor), None);
             }
         }
-        let g = |c: &Config| {
+        let keys = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide)
+            (g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard)
         };
-        if g(&was) != g(&now) {
+        if was.general.replace_taskbar != now.general.replace_taskbar {
             self.take_over();
             self.look_around();
+        } else {
+            if keys(&was) != keys(&now) {
+                self.take_keys();
+            }
+            if was.bar.reserve_space != now.bar.reserve_space || was.bar.hide != now.bar.hide {
+                self.reserve();
+                self.look_around();
+            }
         }
-        if !now.alerts.shots || !now.feeds.clipboard {
+        if !now.bar.home_tile.popups_enabled() && was.bar.home_tile.popups_enabled() {
+            self.st.volume_until = None;
+            self.st.toast = None;
+            self.st.code = None;
+            self.cancel(Tick::Pill);
+        }
+        if !now.bar.home_tile.popups_enabled() || !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();
         }
         if now.tray.language && !was.tray.language {
@@ -2297,7 +2435,15 @@ impl App {
         if was.alerts.agents != now.alerts.agents {
             self.after(Tick::Agents, 0);
         }
-        if was.ai != now.ai {
+        if was.ai.antigravity != now.ai.antigravity {
+            if now.ai.antigravity {
+                self.refresh_antigravity(true);
+            } else {
+                self.st.antigravity.clear();
+                self.limits();
+            }
+        }
+        if was.ai.sources != now.ai.sources || was.ai.t3 != now.ai.t3 || was.ai.codex != now.ai.codex || was.bar.shows(Island::Ai) != now.bar.shows(Island::Ai) {
             self.after(Tick::Limits, 0);
         }
         if now.general.updates && !was.general.updates {
@@ -2323,7 +2469,7 @@ impl App {
             self.st.traffic.clear();
             self.later(Tick::Stats, 0);
         }
-        if screens_changed || was.bar.geometry != now.bar.geometry || was.bar.icon_size != now.bar.icon_size {
+        if screens_changed || was.bar.geometry != now.bar.geometry || was.bar.icon_size != now.bar.icon_size || was.bar.spacing != now.bar.spacing {
             self.reserve();
         }
         if was.bar.geometry != now.bar.geometry {

@@ -2,7 +2,7 @@
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, AppsOn, Config, HomeMode, Island, Popups};
+use smooth_core::config::{Agents, AppsOn, Config, HomeMode, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
@@ -283,6 +283,9 @@ pub enum Act {
     Set(Change),
     Autostart(bool),
     ClaudeSetup,
+    RefreshClaude,
+    RefreshAi,
+    RefreshAntigravity,
     /// Ask for a new version now.
     LookForUpdate,
     Update,
@@ -476,6 +479,8 @@ pub struct State {
     pub stash: Stash,
     pub screen: ScreenTime,
     pub accounts: Vec<Plan>,
+    pub claude: crate::install::Claude,
+    pub antigravity: crate::antigravity::Source,
     pub found: crate::jobs::Found,
     pub github: Vec<(Date, u8, u32)>,
     pub update: Update,
@@ -504,10 +509,11 @@ pub struct State {
     pub screen_day: i64,
     pub wifi_ask: Option<String>,
     pub switch: Vec<isize>,
+    /// The pointer can stay on one window while the keyboard selects another.
+    pub switch_hover: Option<isize>,
     pub monitor: isize,
     /// The main one of the screens with a bar.
     pub main: isize,
-    pub claude_ready: bool,
     pub autostart: bool,
 }
 
@@ -580,6 +586,8 @@ impl State {
             stash: Default::default(),
             screen: Default::default(),
             accounts: vec![],
+            claude: Default::default(),
+            antigravity: Default::default(),
             found: Default::default(),
             github: vec![],
             update: Update::default(),
@@ -602,9 +610,9 @@ impl State {
             screen_day: 0,
             wifi_ask: None,
             switch: vec![],
+            switch_hover: None,
             monitor: 0,
             main: 0,
-            claude_ready: false,
             autostart: false,
         }
     }
@@ -814,9 +822,13 @@ impl State {
         (down / samples as f64, up / samples as f64)
     }
 
+    pub fn cluster_ai(&self) -> bool {
+        self.cfg.bar.resource_cluster && self.cfg.bar.resource_shows(Island::Ai) && self.widget_ready(Island::Ai)
+    }
     pub fn widget_ready(&self, i: Island) -> bool {
         let prefs = &self.cfg.bar.widgets;
         match i {
+            Island::Memory if self.cfg.bar.resource_cluster => [Island::Cpu, Island::Memory, Island::Disk, Island::Network].iter().any(|&i| self.cfg.bar.resource_shows(i)) || self.cluster_ai(),
             Island::Media => !self.cfg.context.presentation && self.track.as_ref().is_some_and(|t| t.playing || prefs.keep_paused),
             Island::Timer => self.timer.is_some() || prefs.keep_timer,
             Island::Disk => !prefs.hide_absent || self.disk().is_some(),
@@ -834,30 +846,38 @@ impl State {
         }
     }
     pub fn home_popup(&self) -> bool {
-        !self.home_in_row() && self.cfg.bar.home_tile.transient != Popups::Off && matches!(self.pill(), Pill::Toast | Pill::Volume | Pill::Shot | Pill::Code)
+        matches!(self.cfg.bar.home_tile.mode, HomeMode::Hidden | HomeMode::Activity) && self.transient_pill().is_some()
+    }
+    /// Inline and detached alerts obey the same switch, independently of ongoing activities.
+    fn transient_pill(&self) -> Option<Pill> {
+        if !self.cfg.bar.home_tile.popups_enabled() {
+            return None;
+        }
+        let now = Instant::now();
+        if self.volume_until.is_some_and(|t| t > now) {
+            return Some(Pill::Volume);
+        }
+        if self.cfg.context.presentation {
+            return None;
+        }
+        let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
+        let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
+        if shot > toast {
+            Some(Pill::Shot)
+        } else if toast.is_some() {
+            Some(Pill::Toast)
+        } else {
+            self.code.as_ref().filter(|c| c.until > now).map(|_| Pill::Code)
+        }
     }
     pub fn pill(&self) -> Pill {
         let tile = &self.cfg.bar.home_tile;
-        let now = Instant::now();
-        let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
-        let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
-        if self.volume_until.is_some_and(|t| t > now) {
-            Pill::Volume
-        } else if self.cfg.context.presentation {
-            if tile.timer && !self.cfg.bar.shows(Island::Timer) && self.timer.is_some() {
-                Pill::Timer
-            } else {
-                Pill::Idle
-            }
-        } else if shot.is_some() && shot > toast {
-            // Of these two whichever came last.
-            Pill::Shot
-        } else if toast.is_some() {
-            Pill::Toast
-        } else if self.code.as_ref().is_some_and(|c| c.until > now) {
-            Pill::Code
+        if let Some(alert) = self.transient_pill() {
+            alert
         } else if tile.timer && !self.cfg.bar.shows(Island::Timer) && self.timer.is_some() {
             Pill::Timer
+        } else if self.cfg.context.presentation {
+            Pill::Idle
         } else if tile.player && !self.cfg.bar.shows(Island::Media) && self.track.as_ref().is_some_and(|t| t.playing) {
             Pill::Media
         } else if let Some(i) = self.next_event().filter(|_| tile.events) {
@@ -913,6 +933,38 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn popups_off_keeps_home_stable_in_every_display_mode() {
+        let mut st = State::new(Config::default(), os::util::system_look());
+        let until = Instant::now() + Duration::from_secs(30);
+        for &mode in HomeMode::ALL {
+            st.cfg.bar.home_tile.select(mode);
+            let in_row = st.home_in_row();
+            st.cfg.bar.home_tile.toggle_popups();
+            st.volume_until = Some(until);
+            st.shot = Some(Shot { id: 1, until, away: false });
+            st.toast = Some(Toast {
+                note: os::notify::Note { id: 2, app: "Mail".into(), aumid: String::new(), title: "Test".into(), body: String::new(), at: 0, face: None, link: None },
+                until: until - Duration::from_secs(1),
+                to: To::Sender,
+            });
+            st.code = Some(Code { digits: "123456".into(), from: String::new(), copied: false, until });
+            assert_eq!(st.pill(), Pill::Idle);
+            assert_eq!(st.home_in_row(), in_row);
+            assert!(!st.home_popup());
+            st.cfg.bar.home_tile.toggle_popups();
+            assert_eq!(st.pill(), Pill::Volume);
+            assert_eq!(st.home_popup(), !in_row);
+            st.volume_until = None;
+            assert_eq!(st.pill(), Pill::Shot);
+            st.shot = None;
+            assert_eq!(st.pill(), Pill::Toast);
+            st.toast = None;
+            assert_eq!(st.pill(), Pill::Code);
+            st.code = None;
+        }
+    }
     #[test]
     fn a_second_screen_shows_what_is_on_it() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None });
