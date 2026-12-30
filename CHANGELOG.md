@@ -12,7 +12,7 @@ Smooth Pro 1.2.0 for Windows 11 x64 incorporates selected changes from fursonek�
 - **Local storage.** Windows DPAPI encrypts the history list and new clipboard pictures for your Windows account. The list migrates automatically. Older PNGs stay readable. Opening, editing, revealing or dragging a picture as a file leaves it as a regular PNG.
 - **Start.** Press **Win+X** or right-click Start for Windows tools. Search includes Desktop shortcuts and executable names and tolerates typos and missing accents.
 - **Calendar and timers.** Add a local `.ics` file or an HTTPS calendar, view recurring meetings across time zones and open supported meeting links. Active timers and focus sessions resume after a restart.
-- **Taskbar and startup.** Improve the handoff to Explorer and the Show desktop button. Refresh outdated Startup shortcuts after MSI upgrades while respecting Windows startup preferences.
+- **Taskbar and startup.** Improve the handoff to Explorer and the Show desktop button. Recognize short Windows paths and refresh outdated Startup shortcuts after MSI upgrades while respecting Windows startup preferences.
 
 ### Tiếng Việt
 
@@ -24,7 +24,7 @@ Smooth Pro 1.2.0 cho Windows 11 x64 tích hợp các thay đổi chọn lọc t�
 - **Lưu trữ.** Windows DPAPI mã hóa danh sách lịch sử và ảnh clipboard mới theo tài khoản Windows. App tự chuyển đổi danh sách cũ. Ảnh PNG cũ vẫn đọc được. Khi bạn mở, sửa, hiện ảnh trong Explorer hoặc kéo ảnh ra dưới dạng file, ảnh đó được lưu thành PNG thông thường.
 - **Start.** Nhấn **Win+X** hoặc bấm chuột phải vào Start để mở công cụ Windows. Tìm kiếm hỗ trợ shortcut trên Desktop, tên file chạy, từ gõ sai và tiếng Việt không dấu.
 - **Lịch và hẹn giờ.** Thêm file `.ics` trên máy hoặc lịch HTTPS, xem cuộc họp lặp lại theo múi giờ và mở link họp được hỗ trợ. Bộ đếm giờ và phiên tập trung đang chạy sẽ tiếp tục sau khi khởi động lại.
-- **Taskbar và Startup.** Cải thiện cách Smooth Pro phối hợp với Explorer và nút Hiện desktop. App làm mới shortcut Startup đã cũ sau khi nâng cấp MSI và tôn trọng lựa chọn khởi động trong Windows.
+- **Taskbar và Startup.** Cải thiện cách Smooth Pro phối hợp với Explorer và nút Hiện desktop. App nhận diện đường dẫn rút gọn của Windows, làm mới shortcut Startup đã cũ sau khi nâng cấp MSI và tôn trọng lựa chọn khởi động trong Windows.
 
 ## 1.1.1 — In-app MSI updates
 
