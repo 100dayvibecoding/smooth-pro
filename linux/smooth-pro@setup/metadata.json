@@ -1,0 +1,7 @@
+{
+    "uuid": "smooth-pro@setup",
+    "name": "Smooth Pro (Linux)",
+    "description": "Smooth Pro for Linux Mint Cinnamon: a floating bar of glass islands with Home, Start and Quick Settings. / Thanh đảo kính nổi kèm Home, Start và Quick Settings.",
+    "url": "https://github.com/100dayvibecoding/smooth-pro",
+    "cinnamon-version": ["6.6"]
+}
