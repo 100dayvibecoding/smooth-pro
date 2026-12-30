@@ -246,7 +246,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 .enumerate()
                 .map(|(i, (w, h, scale))| {
                     let screen = os::util::Monitor { id: i as isize + 1, name: String::new(), x: 0, y: 0, w, h, scale, primary: i == 0 };
-                    crate::context::DisplayInfo { screen, key: format!("screen-{i}"), name: format!("Display {}", i + 1) }
+                    crate::context::DisplayInfo { screen, key: format!("screen-{i}"), name: format!("Display {}", i + 1), live_glass: true }
                 })
                 .collect();
             What::Settings(Page::Look)
@@ -771,6 +771,8 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];
     let mut st = State::new(cfg, os::util::SystemLook { dark, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None });
+    let screen = os::util::Monitor { id: 1, name: String::new(), x: 0, y: 0, w: 1920, h: 1080, scale: 1.0, primary: true };
+    st.displays.push(crate::context::DisplayInfo { screen, key: "screen-0".into(), name: "Display 1".into(), live_glass: true });
     let day = Date::new(2026, 5, 14);
     (st.now, st.day) = (day.at(16 * 60 + 29), day);
     st.user = "Ada Nowak".into();

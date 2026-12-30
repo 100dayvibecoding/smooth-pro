@@ -1,5 +1,29 @@
 # Changes
 
+## 1.2.1 — Windows 10 compatibility preview
+
+### English
+
+**[Download Smooth Pro 1.2.1 for Windows 10 and 11 x64 (MSI)](https://github.com/100dayvibecoding/smooth-pro/releases/download/v1.2.1/Smooth-Pro-1.2.1-x64.msi)**
+
+Smooth Pro 1.2.1 adds a Windows 10 compatibility preview. It includes Live glass and icon improvements adapted from [Smooth 0.7.1 by fursonek](https://github.com/fursonek/smooth/tree/v0.7.1).
+
+- **Windows 10.** The same x64 MSI works on Windows 11 and Windows 10 version 1909 (build 18363) or later. We tested the preview on Windows 10 Pro 1909 (18363.657). Run `smooth.exe --try` to try Smooth Pro alongside the Windows taskbar. Both bars now have their own space.
+- **Live glass.** Each display checks whether Live works when its Taskbar opens. If it is unavailable, the bar uses Wallpaper and keeps your choice for the next attempt. Windows transparency settings still apply.
+- **Fonts and icons.** Smooth Pro falls back to Segoe UI and Segoe MDL2 Assets, centres classic icons and replaces missing RAM and Hide symbols. Pinned Edge uses its Windows icon. Generic browser shortcuts omit the “Profile D” label.
+- **System tray and notifications.** Smooth Pro reads the classic Explorer toolbar order on Windows 10. Right-click the clock and choose Windows notification center to open Action Center. Diagnostics shows the Windows version and build.
+
+### Tiếng Việt
+
+**[Tải Smooth Pro 1.2.1 cho Windows 10 và 11 x64 (MSI)](https://github.com/100dayvibecoding/smooth-pro/releases/download/v1.2.1/Smooth-Pro-1.2.1-x64.msi)**
+
+Smooth Pro 1.2.1 hỗ trợ thử nghiệm Windows 10 và tích hợp các cải tiến về hiệu ứng Live và icon từ [Smooth 0.7.1 của fursonek](https://github.com/fursonek/smooth/tree/v0.7.1).
+
+- **Windows 10.** Windows 11 và Windows 10 từ phiên bản 1909 (build 18363) dùng chung bộ cài MSI x64. Bản này đã được thử trực tiếp trên Windows 10 Pro 1909 (18363.657). Khi chạy `smooth.exe --try`, Smooth Pro chừa chỗ cho Taskbar gốc để bạn dùng cả hai thanh cùng lúc.
+- **Hiệu ứng Live.** Khi mở Taskbar, Smooth Pro kiểm tra Live trên từng màn hình. Nếu Live chưa khả dụng, app dùng nền Wallpaper và giữ tùy chọn của bạn cho lần thử sau. App vẫn áp dụng cài đặt trong suốt của Windows.
+- **Font và icon.** Khi máy thiếu font mới, app dùng Segoe UI và Segoe MDL2 Assets, căn giữa icon và thay các ký hiệu RAM, Ẩn bị thiếu. Edge ghim trên Taskbar dùng icon của Windows. App chỉ hiện nhãn “Profile D” khi Windows xác định rõ profile mặc định.
+- **System tray và thông báo.** Trên Windows 10, app đọc thứ tự icon từ thanh công cụ của Explorer. Bấm chuột phải vào đồng hồ và chọn Trung tâm thông báo Windows để mở Action Center. Mục Chẩn đoán hiển thị phiên bản và build Windows.
+
 ## 1.2.0 — Notifications, GPU and clipboard tools
 
 ### English

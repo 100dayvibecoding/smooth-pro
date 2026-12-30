@@ -893,7 +893,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 Drawn::Folder(icons)
             } else {
                 match ui.st.icon(&t.id) {
-                    Some(b) => match (info.filter(|b| b.profile).and_then(|_| st.profile_avatar(&t.id)), badge) {
+                    Some(b) => match (st.profile_avatar(&t.id), badge) {
                         (Some(avatar), _) => Drawn::Avatar(b, avatar),
                         (None, Some(label)) => {
                             let color = st.cfg.bar.grouping.colors.get(key).and_then(|v| Color::parse(v)).unwrap_or_else(|| {

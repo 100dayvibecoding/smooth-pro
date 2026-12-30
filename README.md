@@ -1,14 +1,14 @@
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
 <h1 align="center">Smooth Pro</h1>
-<p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
+<p align="center">A customizable desktop shell for Windows 11 and Windows 10 (preview).</p>
 
 ![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
 
 Smooth Pro takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one native program
 written in Rust, drawn by the compositor that Windows itself uses. No browser engine, no background service, no account.
 
-> **Smooth Pro 1.2.0** brings faster notifications, an optional GPU widget, Windows tools on Win+X and local clipboard encryption. It integrates selected changes from [Smooth 0.7.1](https://github.com/fursonek/smooth/releases/tag/v0.7.1).
-> [Download the latest Windows 11 x64 MSI](https://github.com/100dayvibecoding/smooth-pro/releases/latest) · [Release notes](CHANGELOG.md)
+> **Smooth Pro 1.2.1** adds a Windows 10 compatibility preview. Use the same x64 MSI on Windows 10 version 1909 (build 18363) or newer and Windows 11.
+> [Download the latest x64 MSI](https://github.com/100dayvibecoding/smooth-pro/releases/latest) · [Release notes](CHANGELOG.md)
 
 ## Smooth Pro / Smooth Pro (English first)
 
@@ -21,7 +21,7 @@ Smooth Pro is a community modification of [Smooth by fursonek](https://github.co
 
 ### Tiếng Việt
 
-**Smooth Pro 1.2.0** tích hợp các thay đổi chọn lọc từ [Smooth 0.7.1](https://github.com/fursonek/smooth/releases/tag/v0.7.1). Thông báo đến nhanh hơn, **Win+X** mở công cụ Windows và **Win+V** hỗ trợ mã QR, đọc chữ trong ảnh và mã hóa lịch sử clipboard. Để theo dõi GPU, bật **Cài đặt → Widget → GPU**. [Tải MSI mới nhất cho Windows 11 x64](https://github.com/100dayvibecoding/smooth-pro/releases/latest) · [Ghi chú cập nhật](CHANGELOG.md)
+**Smooth Pro 1.2.1** bổ sung hỗ trợ thử nghiệm cho **Windows 10 x64 từ phiên bản 1909 (build 18363)**. Windows 10 và 11 dùng chung bộ cài MSI x64. Bạn có thể dùng `winver` để xem build và chạy `smooth.exe --try` để trải nghiệm bên cạnh Taskbar gốc. Nếu màn hình không dùng được Live, Smooth Pro tự chuyển sang nền Wallpaper. [Tải MSI x64 mới nhất](https://github.com/100dayvibecoding/smooth-pro/releases/latest) · [Ghi chú cập nhật](CHANGELOG.md)
 
 Smooth Pro là bản mod cộng đồng dựa trên [Smooth của fursonek](https://github.com/fursonek/smooth). Dự án giữ hướng tiếp cận native Windows của bản gốc và mở rộng các tùy chọn Taskbar, Home, appearance, widget, system tray, profile trình duyệt, folder icon, preset, context rule và cài đặt MSI.
 
@@ -152,7 +152,7 @@ Replacing a part of the system is only acceptable if it can never leave you with
 
 ## Getting it
 
-Run the `Smooth-Pro-<version>-x64.msi` installer on Windows 11 x64. It installs for the current user in
+Run `winver` to check your build. The `Smooth-Pro-<version>-x64.msi` installer supports Windows 11 x64 and, from Smooth Pro 1.2.1, Windows 10 x64 build 18363 or newer in preview. It installs for the current user in
 `%LOCALAPPDATA%\Programs\Smooth Pro`. Open **Smooth Pro** from Start. The package is unsigned and Windows may show
 a warning on first use.
 
@@ -171,6 +171,8 @@ To try the installed program beside the Windows taskbar, run the following in Po
 ```powershell
 & "$env:LOCALAPPDATA\Programs\Smooth Pro\smooth.exe" --try
 ```
+
+On Windows 10, try this before starting Smooth Pro normally. The Taskbar uses Segoe UI and Segoe MDL2 Assets when newer fonts are missing. If Windows cannot enable Live glass on a display, Smooth Pro uses Wallpaper on that display. With Windows transparency turned off, it uses Solid unless you enable the wallpaper fallback in Appearance.
 
 Under *Settings → Updates*, choose **Check now** and **See what is new**. **Update now** downloads the MSI, checks its size,
 SHA-256 and detached signature and installs it. Closing the panel while it downloads defers installation. With optional background
