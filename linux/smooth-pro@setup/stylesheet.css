@@ -1,0 +1,96 @@
+/* ==========================================================================
+   Smooth Pro for Cinnamon 6.6 (smooth-pro@setup)
+   Colours are NOT defined here: the accent and the glass tint follow the wallpaper, so every
+   island/panel colour is applied inline from palette.js. This file only carries the font
+   stack and the legacy Snap Layouts look (until snap.js is restyled from the palette).
+   ========================================================================== */
+
+.sp-font,
+.sp-v2 {
+    font-family: Inter, sans-serif;
+}
+
+/* --------------------------------------------------------------------------
+   Snap Layouts Popup & Preview
+   -------------------------------------------------------------------------- */
+
+.sp-snap-popup {
+    border-radius: 18px;
+    padding: 12px;
+    spacing: 8px;
+    background-gradient-direction: vertical;
+    background-gradient-start: rgba(252, 251, 255, 0.94);
+    background-gradient-end: rgba(241, 238, 255, 0.89);
+    border: 1px solid rgba(255, 255, 255, 0.94);
+    color: #1e1d2b;
+    box-shadow: 0 12px 32px rgba(44, 32, 96, 0.20);
+}
+
+.sp-snap-popup.sp-dark {
+    background-gradient-direction: vertical;
+    background-gradient-start: rgba(34, 32, 52, 0.94);
+    background-gradient-end: rgba(22, 21, 36, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: #f2f1fa;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.56);
+}
+
+.sp-snap-title {
+    font-size: 11px;
+    font-weight: bold;
+    color: #5c5875;
+    padding: 0 2px;
+}
+
+.sp-dark .sp-snap-title {
+    color: #b8b5cf;
+}
+
+.sp-snap-row {
+    spacing: 8px;
+}
+
+.sp-snap-layout {
+    border-radius: 10px;
+    background-color: rgba(109, 94, 245, 0.05);
+    border: 1px solid rgba(109, 94, 245, 0.10);
+}
+
+.sp-dark .sp-snap-layout {
+    background-color: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.sp-snap-zone {
+    border-radius: 5px;
+    padding: 0;
+    background-color: rgba(30, 29, 43, 0.09);
+    border: 1px solid rgba(30, 29, 43, 0.12);
+    transition-duration: 120ms;
+}
+
+.sp-snap-zone:hover {
+    background-color: #6D5EF5;
+    border: 1px solid #5B4CE6;
+}
+
+.sp-dark .sp-snap-zone {
+    background-color: rgba(255, 255, 255, 0.12);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.sp-dark .sp-snap-zone:hover {
+    background-color: #8B7BFF;
+    border: 1px solid #a092ff;
+}
+
+.sp-snap-preview {
+    border-radius: 14px;
+    background-color: rgba(109, 94, 245, 0.20);
+    border: 2px solid rgba(109, 94, 245, 0.72);
+}
+
+.sp-snap-preview.sp-dark {
+    background-color: rgba(139, 123, 255, 0.22);
+    border: 2px solid rgba(139, 123, 255, 0.78);
+}

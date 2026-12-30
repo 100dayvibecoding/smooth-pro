@@ -170,6 +170,11 @@ To try the installed program beside the Windows taskbar, run the following in Po
 Quit Smooth from its bar menu before installing a newer MSI. Use *Settings → Apps → Installed apps → Smooth Pro*
 to remove it. Settings, to-dos and events live in `%LOCALAPPDATA%\Smooth Pro` and survive upgrades and removal.
 
+### Linux Mint (Cinnamon)
+
+A separate version for Linux Mint 22.3 with Cinnamon 6.6 lives in [`linux`](linux). It is a Cinnamon extension with the same look and
+fewer features; the Windows program does not run on Linux. / Bản riêng cho Linux Mint nằm trong thư mục [`linux`](linux).
+
 ## What it costs
 
 Release build, Ryzen 7 9800X3D, Radeon RX 7900 XTX, Windows 11 build 26300, December 2026:
