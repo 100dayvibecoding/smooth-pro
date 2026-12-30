@@ -1,5 +1,29 @@
 # Changes
 
+## 1.2.2 — Home calendar and Taskbar notifications
+
+### English
+
+**[Download Smooth Pro 1.2.2 for Windows 10 and 11 x64 (MSI)](https://github.com/100dayvibecoding/smooth-pro/releases/download/v1.2.2/Smooth-Pro-1.2.2-x64.msi)**
+
+Smooth Pro 1.2.2 fixes overlapping dates and restores the event field in Home on smaller displays and at high display scaling.
+
+- **Home calendar.** Open a month to see each week on its own row. When space is tight, scroll below the fixed header to reach every date and the full event field. This works in both floating and expanded Home panels.
+- **Long lists.** When Home scrolls as a whole, use the arrows beside the tabs to page through the clipboard, tasks and notifications. The calendar stays within easy reach.
+- **Keyboard and typing.** Tab and Shift+Tab move in both directions from the event field. Home keeps the active input in view when the music player appears or disappears.
+- **Taskbar alerts.** Notifications and screenshot previews centre their text at the selected row height. A narrow notification leaves room for its dismiss button.
+
+### Tiếng Việt
+
+**[Tải Smooth Pro 1.2.2 cho Windows 10 và 11 x64 (MSI)](https://github.com/100dayvibecoding/smooth-pro/releases/download/v1.2.2/Smooth-Pro-1.2.2-x64.msi)**
+
+Smooth Pro 1.2.2 sửa lỗi các ngày chồng lên nhau và mất ô thêm sự kiện trong Home khi màn hình nhỏ hoặc Windows đặt tỉ lệ hiển thị cao.
+
+- **Lịch Home.** Khi mở cả tháng, mỗi tuần có một hàng riêng. Nếu thiếu chỗ, bạn có thể cuộn bên dưới tiêu đề để chọn ngày và nhập sự kiện. Cách này áp dụng cho cả Home nổi và Home mở rộng từ Taskbar.
+- **Danh sách dài.** Khi toàn bộ nội dung Home cuộn cùng nhau, dùng mũi tên cạnh các tab để chuyển trang trong Khay tạm, Việc cần làm và Thông báo. Bạn vẫn có thể đến lịch sau vài thao tác cuộn.
+- **Bàn phím và nhập liệu.** Dùng Tab và Shift+Tab để đi tới hoặc quay lại từ ô nhập sự kiện. Home giữ ô đang nhập trong tầm nhìn khi trình phát nhạc xuất hiện hoặc ẩn đi.
+- **Thông báo Taskbar.** Chữ trong thông báo và bản xem trước ảnh chụp màn hình được căn giữa theo chiều cao Taskbar. Thông báo hẹp vẫn chừa chỗ cho nút đóng.
+
 ## 1.2.1 — Windows 10 compatibility preview
 
 ### English
