@@ -52,3 +52,35 @@ Reviewer độc lập đối chiếu log với tiêu chí. Ghi mỗi lỗi gồm
 Tạo results.md bằng tiếng Việt gồm commit, hash artifact, cấu hình VM, Windows build, trạng thái Defender, checkpoint, bảng từng ca PASS/FAIL/BLOCKED/NOT RUN, bằng chứng, lỗi và bước tái hiện, số đo hiệu năng, giới hạn. Tạo startup.log có timestamp, thời gian khởi động, trạng thái guard/taskbar, lỗi DWM/Explorer liên quan và nguồn log. Nếu không có log nội bộ, ghi rõ log Windows và cách thu thập. Lưu ảnh đã loại dữ liệu riêng tư và lệnh chạy trong thư mục kết quả.
 
 Sau kiểm thử, khôi phục checkpoint hoặc gỡ app trong guest, ghi trạng thái VM và hướng dẫn chạy lại. Không push hay phát hành công khai khi chưa được yêu cầu. Báo đường dẫn thực của results.md và startup.log. Nếu môi trường không cho phép tạo VM, báo blocker và giao script/checklist đã chuẩn bị, tuyệt đối không báo đã chạy VM.
+
+
+## Bổ sung — Fork và tích hợp tiện ích vào Smooth Pro
+
+Thực hiện sau khi xác minh RC3 và dựng VM ở các vòng trên. Người dùng muốn bộ tiện ích dùng cá nhân, giao diện Smooth Pro và tài nguyên thấp. Tự lấy nguồn có thể truy cập, viết lại phần phù hợp bằng Rust khi đo đạc cho thấy có lợi. Không thay ứng dụng bằng việc đóng gói nhiều bộ cài.
+
+### Chuẩn bị nguồn
+
+- EVKey https://github.com/lamquangminh/EVKey — kiểm tra cây mã và lịch sử. Có thể không có mã bộ máy gõ tương ứng binary phát hành. Nếu thiếu, thiết kế bộ gõ tiếng Việt độc lập, thử Telex/VNI bằng bộ test chuẩn và xác minh khả năng tương tác. Không giả định có thể dịch binary sang Rust.
+- PowerToys https://github.com/microsoft/PowerToys — lấy source, ghi SHA và danh mục tiện ích theo phiên bản. Đối chiếu từng module với tính năng Smooth hiện có.
+- Microsoft PC Manager https://github.com/mspcmanager — đây là tổ chức. Khảo sát mspcm-docs và MSPCManagerHelper, xác định phần tài liệu và helper có thể dùng. Chưa xác minh có source ứng dụng Microsoft đầy đủ. Dùng tài liệu chức năng và API Windows có tài liệu để triển khai độc lập.
+- ULT1MAT3 PC Manager https://github.com/ULT1MAT3-PC/PCManager-releases — repo phát hành mô tả source ứng dụng ở repo riêng. Dùng danh mục tính năng làm tham khảo; tìm source được chủ dự án cung cấp nếu có. Không coi release binary là source.
+- Argus https://github.com/ray-lea/argus — ứng dụng quản lý tác vụ Windows bằng Rust và GPUI. Khảo sát thu thập tiến trình, CPU, RAM, GPU, đồ thị và UI. Ưu tiên tái sử dụng phần thu thập và mô hình dữ liệu phù hợp, giữ renderer Smooth.
+
+Người dùng muốn dùng cá nhân và không yêu cầu báo cáo giấy phép riêng. Giữ thông tin tác giả và thông báo nguồn đi kèm mã được lấy, kiểm tra điều kiện sử dụng trước khi sao chép hoặc phân phối.
+
+Nếu có GitHub CLI đã đăng nhập, tự tạo fork dưới tài khoản đã xác minh bằng gh repo fork cho từng repo cụ thể chưa có fork. Dùng gh repo list hoặc gh repo view kiểm tra fork tồn tại trước, không tạo trùng. Với mspcmanager chọn repo cụ thể phù hợp, không fork cả tổ chức. Không tải hay chạy bộ cài chưa kiểm tra. Nếu thiếu quyền gh, dùng bản sao đọc chỉ khi được phép và báo chưa tạo fork. Ghi URL fork, upstream, SHA và đường dẫn local. Fork không có nghĩa là đã tích hợp.
+
+### Triển khai theo đợt
+
+1. Windows/Rust và QA sửa startup, màn hình đen, Wi-Fi/Bluetooth và bố cục dock trước. Tái hiện trong VM, giữ guard và taskbar khôi phục. Chạy lại test RC3.
+2. Localization khảo sát EVKey và bộ gõ hiện có. Bổ sung bộ gõ tích hợp khi có phương án khả thi. Kiểm thử Telex/VNI, Unicode, dấu, backspace, chọn chữ, clipboard, tiếng Anh, ứng dụng khác và xung đột UniKey/EVKey. Cho tắt hoàn toàn bộ gõ tích hợp. Không ghi nội dung gõ.
+3. System tools triển khai các chức năng PC Manager có thể xác minh như kiểm tra dung lượng, dọn file tạm có xem trước và xác nhận, quản lý startup, mở công cụ Windows, chẩn đoán mạng và thông tin máy. Phân quyền theo nhu cầu, ghi rõ thao tác có thể hoàn tác. Tránh tự xóa dữ liệu hoặc thay dịch vụ hệ thống.
+4. PowerToys lập ma trận đầy đủ theo SHA đã lấy. Xếp ưu tiên FancyZones, launcher, Color Picker, Text Extractor, PowerRename, File Locksmith, Awake, Keyboard Manager và các tiện ích còn lại. Với mỗi mục chọn tái sử dụng, viết lại, tích hợp qua giao diện chính thức hoặc chưa hỗ trợ, kèm lý do và test. Tiếp tục từng đợt đến hết danh mục khả thi.
+5. Argus bổ sung trang tài nguyên và tiến trình khi người dùng mở. Lấy mẫu khi cần, dừng cập nhật lúc đóng. Dùng dữ liệu chung cho widget CPU/RAM/ổ đĩa và trang chi tiết. Tác vụ kết thúc tiến trình cần xác nhận và bảo vệ tiến trình quan trọng.
+6. Performance đo RC3 và bản mới trên cùng VM và cùng cấu hình. Ghi CPU trung bình/đỉnh, private bytes, working set, GPU khi đo được, thời gian startup và số lần đánh thức lúc idle. Tách đo module tắt và bật. Dùng tải lười, bộ lấy mẫu chung, giảm tần suất khi ẩn. Đo trước và sau mỗi đợt, điều tra hồi quy.
+
+### Nghiệm thu và tiếp tục
+
+Chạy fmt, Clippy, test, build MSI và kiểm thử Windows 11 VM có snapshot theo các vòng trên. Kiểm thử riêng từng tiện ích, khởi động, gỡ cài, khôi phục taskbar và Defender đang bật. Review độc lập diff. Ghi PASS, FAIL, BLOCKED hoặc NOT RUN cùng bằng chứng. Với phần chưa có source hoặc API phù hợp, ghi nguyên nhân và tiếp tục phần độc lập. Không khẳng định tương đương toàn bộ EVKey, PC Manager, PowerToys hay Argus khi chưa có test.
+
+Bàn giao nhánh và commit, ma trận tính năng, báo cáo hiệu năng, results.md, startup.log và hướng dẫn cài/khôi phục. Nếu chưa có VM hoặc checkout RC3, báo blocker thực tế. Không chạy thử lên host đang dùng. Không phát hành công khai tự động.
