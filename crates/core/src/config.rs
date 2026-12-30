@@ -53,6 +53,7 @@ choice!(
     /// What the disk island tells: the space that is left, or how busy the drive is.
     DiskShows { Free, Activity, Used }
 );
+choice!(GpuShows { Load, Memory, Temperature });
 choice!(Gauge { Auto, Text, Ring, Chart, Combined });
 choice!(Rate { Auto, Kilobytes, Megabits });
 choice!(DayLabel { System, Short, Weekday, Iso, None });
@@ -114,6 +115,7 @@ pub enum Island {
     Apps,
     Memory,
     Cpu,
+    Gpu,
     Disk,
     Network,
     Bluetooth,
@@ -127,7 +129,7 @@ pub enum Island {
 }
 
 impl Island {
-    pub const RESOURCES: [Self; 5] = [Self::Cpu, Self::Memory, Self::Disk, Self::Network, Self::Ai];
+    pub const RESOURCES: [Self; 6] = [Self::Cpu, Self::Memory, Self::Gpu, Self::Disk, Self::Network, Self::Ai];
 
     pub fn resource(self) -> bool {
         Self::RESOURCES.contains(&self)
@@ -139,6 +141,7 @@ impl Island {
         Island::Apps,
         Island::Memory,
         Island::Cpu,
+        Island::Gpu,
         Island::Disk,
         Island::Network,
         Island::Bluetooth,
@@ -257,7 +260,7 @@ pub struct Bar {
     pub grouping: Grouping,
     pub buttons: AppButtons,
     pub compact_widgets: bool,
-    /// Show CPU, RAM, Disk, Network and AI usage together in one compact tile.
+    /// Show CPU, RAM, GPU, Disk, Network and AI usage together in one compact tile.
     pub resource_cluster: bool,
     /// The grouped layout has its own slot. The flat order still holds each metric's
     /// position and hidden_widgets records the user's selection in both modes.
@@ -399,6 +402,8 @@ pub struct Widgets {
     pub quiet_kb: u16,
     pub interval: u8,
     pub cpu: Gauge,
+    pub gpu: GpuShows,
+    pub graphics_card: String,
     pub memory: Gauge,
     pub cpu_threshold: u8,
     pub memory_threshold: u8,
@@ -430,6 +435,8 @@ impl Default for Widgets {
             quiet_kb: 0,
             interval: 2,
             cpu: Gauge::Auto,
+            gpu: GpuShows::Load,
+            graphics_card: String::new(),
             memory: Gauge::Auto,
             cpu_threshold: 80,
             memory_threshold: 80,
@@ -853,9 +860,9 @@ impl Bar {
     pub fn reset_order(&mut self) {
         use Island::*;
         let default = if self.geometry.anchors.is_empty() {
-            [Disk, Network, Bluetooth, Memory, Cpu, Github, ScreenTime, Wallpaper, Media, Timer, Pill, Apps, Ai, Tray, Status]
+            [Disk, Network, Bluetooth, Memory, Cpu, Gpu, Github, ScreenTime, Wallpaper, Media, Timer, Pill, Apps, Ai, Tray, Status]
         } else {
-            [Pill, Apps, Cpu, Memory, Disk, Network, Bluetooth, Ai, Media, Github, ScreenTime, Wallpaper, Timer, Tray, Status]
+            [Pill, Apps, Cpu, Memory, Gpu, Disk, Network, Bluetooth, Ai, Media, Github, ScreenTime, Wallpaper, Timer, Tray, Status]
         };
         let rank = |i: &Island| default.iter().position(|d| d == i);
         if self.resource_cluster {
@@ -1024,6 +1031,10 @@ pub struct Feeds {
     pub github: String,
     pub calendars: Vec<String>,
     pub clipboard: bool,
+    /// Maximum number of unpinned text and file entries. Images have a separate allowance.
+    pub remember: usize,
+    /// Zero keeps entries until the history fills up.
+    pub forget_days: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1153,7 +1164,7 @@ impl Default for Games {
 }
 impl Default for Feeds {
     fn default() -> Self {
-        Self { github: String::new(), calendars: vec![], clipboard: true }
+        Self { github: String::new(), calendars: vec![], clipboard: true, remember: crate::stash::Stash::OTHERS, forget_days: 0 }
     }
 }
 
@@ -1315,6 +1326,12 @@ impl Config {
         seen.clear();
         self.bar.hidden_widgets.retain(|i| !i.fixed() && !i.system() && self.bar.order.contains(i) && seen.insert(*i));
         self.bar.geometry.repair();
+        if !matches!(self.feeds.remember, 50 | 150 | 500) {
+            self.feeds.remember = crate::stash::Stash::OTHERS;
+        }
+        if !matches!(self.feeds.forget_days, 0 | 1 | 7 | 30) {
+            self.feeds.forget_days = 0;
+        }
         self.bar.home_tile.volume_ms = self.bar.home_tile.volume_ms.clamp(500, 8000);
         self.look.panel_ms = self.look.panel_ms.min(800);
         self.context.repair();
@@ -1424,6 +1441,18 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_clipboard_settings_keep_history_until_a_limit_is_chosen() {
+        let mut c = Config::parse("[feeds]\nclipboard = false");
+        assert!(!c.feeds.clipboard);
+        assert_eq!((c.feeds.remember, c.feeds.forget_days), (150, 0));
+        c.feeds.remember = 500;
+        c.feeds.forget_days = 7;
+        assert_eq!(Config::parse(&toml::to_string(&c).unwrap()).feeds, c.feeds);
+        let bad = Config::parse("[feeds]\nremember = 0\nforget_days = 4");
+        assert_eq!((bad.feeds.remember, bad.feeds.forget_days), (150, 0));
+    }
 
     #[test]
     fn only_a_missing_config_gets_the_first_run_layout() {

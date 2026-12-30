@@ -1472,6 +1472,19 @@ impl App {
             Key::Search => toggle(self, What::Start),
             Key::Clips => toggle(self, What::Clips),
             Key::Quick => toggle(self, What::Quick(Quick::Main)),
+            Key::Tools => {
+                if self.shown.menu.as_ref().is_some_and(|m| m.what == What::Menu(Menu::Tools)) {
+                    self.close_menu();
+                    return;
+                }
+                let monitor = self.here();
+                let Some(screen) = self.screen(monitor) else { return };
+                let bar = &self.st.cfg.bar;
+                let x = screen.island(Island::Apps).map_or(0.0, |r| r.x + bar.geometry.padding as f32 + bar.start_slot() / 2.0);
+                let y = if self.st.edge(monitor) == smooth_core::config::Edge::Bottom { screen.ctx.h } else { 0.0 };
+                self.close(false);
+                self.open_menu(What::Menu(Menu::Tools), monitor, x, y);
+            }
             Key::Calendar => toggle(self, What::Calendar),
             Key::LayoutChanged => self.later(Tick::InputLanguage, 80),
             Key::Tray => {

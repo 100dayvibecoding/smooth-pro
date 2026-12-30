@@ -55,6 +55,7 @@ pub enum Tick {
     Unhover,
     /// Nothing has come of what was started.
     Passing,
+    NotificationReply,
     /// Put what was chosen where the user was writing.
     Paste,
     /// The picture of a screenshot reaches the pill.
@@ -119,6 +120,7 @@ pub struct Unsaved {
     pub config: bool,
     pub todos: bool,
     pub own: bool,
+    pub timer: bool,
     pub stash: bool,
     pub screen: bool,
 }
@@ -175,6 +177,7 @@ pub struct App {
     lister: wins::Lister,
     walls: crate::style::Wallpapers,
     wall_request: u64,
+    calendar_request: u64,
     stats_epoch: u64,
     stats_need: Demand,
     stats_interval: u64,
@@ -205,6 +208,8 @@ pub struct App {
     active: bool,
     tray_menu: Option<TrayMenu>,
     passing: Option<Passing>,
+    pub notification_request: u64,
+    pub unanswered: Option<(String, isize)>,
     // The world outside.
     /// Screens covered by something that is full screen, and those where a window reaches the bar.
     pub covered: Vec<isize>,
@@ -264,7 +269,10 @@ impl App {
         }
         st.todos = store::load(&file("todos.json"));
         st.own = store::load(&file("events.json"));
-        st.stash = store::load(&file("stash.json"));
+        let stash = file("stash.json");
+        st.stash = store::load_with(&stash, os::vault::unseal);
+        st.stash.most = Some(st.cfg.feeds.remember);
+        let migrate_stash = st.stash.forget_codes() || os::vault::needs_migration(&stash);
         st.screen = store::load(&file("screen.json"));
         st.update.memory = store::load(&crate::update::memory_file());
         st.update.installable = !cfg!(feature = "msi") || crate::update::msi::can_install();
@@ -295,10 +303,11 @@ impl App {
             shown: Shown::default(),
             dirty: topic::ALL,
             timers: vec![],
-            unsaved: Unsaved::default(),
+            unsaved: Unsaved { stash: migrate_stash, ..Default::default() },
             lister: wins::Lister::default(),
             walls: HashMap::new(),
             wall_request: 0,
+            calendar_request: 0,
             stats_epoch: 0,
             stats_need: Demand::default(),
             stats_interval: 0,
@@ -317,6 +326,8 @@ impl App {
             soft: false,
             before: 0,
             passing: None,
+            notification_request: 0,
+            unanswered: None,
             active: false,
             tray_menu: None,
             covered: vec![],
@@ -345,6 +356,9 @@ impl App {
             quit: false,
         };
         a.tidy();
+        if migrate_stash {
+            a.later(Tick::Save, 500);
+        }
         if startup_restored && !a.st.cfg.general.start_with_windows {
             a.set(|c| c.general.start_with_windows = true);
         }
@@ -501,7 +515,8 @@ impl App {
 
     fn request_stats(&self) {
         let adapter = if self.stats_need.network { self.st.cfg.bar.widgets.adapter.clone() } else { String::new() };
-        let _ = self.to.stats.send(jobs::StatsRequest { epoch: self.stats_epoch, need: self.stats_need, adapter });
+        let graphics_card = self.st.cfg.bar.widgets.graphics_card.clone();
+        let _ = self.to.stats.send(jobs::StatsRequest { epoch: self.stats_epoch, need: self.stats_need, adapter, graphics_card });
     }
 
     /// Start and stop whatever costs something, depending on what is on show.
@@ -623,6 +638,7 @@ impl App {
                     let _ = self.to.net.send(net::Cmd::Devices);
                 }
                 self.screen_time();
+                self.expire_clips();
                 self.after(Tick::Minute, (60 - self.st.now.rem_euclid(60)) as u64 * 1000 + 20);
             }
             Tick::Second => {
@@ -657,6 +673,13 @@ impl App {
             Tick::Windows => {
                 self.windows();
                 self.look_around();
+            }
+            Tick::NotificationReply => {
+                if let Some((id, front)) = self.unanswered.take() {
+                    if wins::foreground() == front && self.st.wins.iter().any(|w| self.st.owner.get(&w.hwnd) == Some(&id)) {
+                        self.show(&id);
+                    }
+                }
             }
             Tick::Passing => {
                 if let Some(p) = self.passing.take() {
@@ -733,7 +756,8 @@ impl App {
             Tick::Calendars => {
                 let urls = self.st.cfg.feeds.calendars.clone();
                 if !urls.is_empty() {
-                    jobs::calendars(&self.link, urls);
+                    self.calendar_request = self.calendar_request.wrapping_add(1);
+                    jobs::calendars(&self.link, self.calendar_request, urls);
                     self.after(Tick::Calendars, 30 * 60_000);
                 }
             }
@@ -1050,6 +1074,16 @@ impl App {
                 self.dirty |= topic::PRIVACY;
             }
             Msg::Notes(e) => self.notes(e),
+            Msg::Unheard(request) => {
+                if request == self.notification_request {
+                    self.cancel(Tick::NotificationReply);
+                    if let Some((id, front)) = self.unanswered.take() {
+                        if wins::foreground() == front {
+                            self.show(&id);
+                        }
+                    }
+                }
+            }
             Msg::Tray(e) => self.tray(e),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
@@ -1077,6 +1111,23 @@ impl App {
                 }
             }
             Msg::Copied(c) => self.copied(c),
+            Msg::ReadImage(sequence, result) => {
+                self.st.reading_image = false;
+                self.dirty |= topic::LISTS | topic::VIEW;
+                let feedback = match result {
+                    None => tr("Windows could not read this image"),
+                    Some(text) if text.is_empty() => tr("No text found"),
+                    Some(_) if sequence != os::clipboard::sequence() => tr("Clipboard changed. Try again."),
+                    Some(text) if self.copy(&text) => {
+                        if self.st.cfg.feeds.clipboard && !smooth_core::secrets::looks_secret(&text) {
+                            self.keep(StashKind::Text(text));
+                        }
+                        tr("Copied")
+                    }
+                    _ => tr("That did not work"),
+                };
+                self.say(tr("Text from image"), feedback);
+            }
             Msg::Dragged => self.drag_on(),
             Msg::Taken(yes) => self.taken(yes),
             Msg::Icon(k, p) => {
@@ -1166,9 +1217,12 @@ impl App {
                 st.towns = v;
                 self.dirty |= topic::VIEW;
             }
-            Msg::Events(v) => {
-                st.events = v;
-                self.dirty |= topic::AGENDA;
+            Msg::Events(request, v) => {
+                // A slow response must not bring back a calendar that was removed.
+                if request == self.calendar_request {
+                    st.events = v;
+                    self.dirty |= topic::AGENDA;
+                }
             }
             Msg::Github(v) => {
                 st.github = v;
@@ -2047,7 +2101,18 @@ impl App {
 
     fn notes(&mut self, e: notify::Event) {
         match e {
-            notify::Event::Denied => self.st.notes_denied = true,
+            notify::Event::Denied => {
+                self.st.notes_denied = true;
+                self.st.notes.clear();
+                self.st.code = None;
+                self.unanswered = None;
+                self.cancel(Tick::NotificationReply);
+                self.dirty |= topic::PILL;
+                if self.st.toast.as_ref().is_some_and(|t| t.note.id != 0) {
+                    self.st.toast = None;
+                }
+                self.st.icons.borrow_mut().retain(|k, _| !k.starts_with(FACE));
+            }
             notify::Event::All(v, new) => {
                 self.st.notes_denied = false;
                 self.st.notes = v;
@@ -2115,7 +2180,7 @@ impl App {
         if !self.st.cfg.bar.home_tile.popups_enabled() {
             return;
         }
-        let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None };
+        let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), ..Default::default() };
         self.st.toast = Some(Toast { note: n, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender });
         self.dirty |= topic::NOTES;
     }
@@ -2217,7 +2282,7 @@ impl App {
                 let id = self.st.apps.iter().find(|a| a.target.eq_ignore_ascii_case(&exe)).map_or(exe, |a| a.id.clone());
                 if !self.st.cfg.alerts.muted.contains(&id) {
                     let app = self.st.app_name(&id);
-                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, link: None });
+                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), ..Default::default() });
                 }
             }
         }
@@ -2330,12 +2395,13 @@ impl App {
     /// The first moments of this copy. If it is an update, or one that had to be taken back, that is worth a word.
     fn arrived(&mut self) {
         let kept = file("timer.json");
-        if kept.exists() {
+        if !self.run.trial && kept.exists() {
             let t: KeptTimer = store::load(&kept);
-            let _ = std::fs::remove_file(kept);
             if let Some(ms) = t.now(util::now()) {
                 let left = Duration::from_millis(ms as u64);
-                self.st.timer = Some(Timer { total: t.total, ends: Instant::now() + left, paused: t.paused.then_some(left), focus: t.focus });
+                self.st.timer = Instant::now().checked_add(left).map(|ends| Timer { total: t.total, ends, paused: t.paused.then_some(left), focus: t.focus });
+            } else if t.total > 0 {
+                let _ = std::fs::remove_file(kept);
             }
         }
         let memory = &mut self.st.update.memory;
@@ -2508,11 +2574,28 @@ impl App {
             self.st.update.stage = Stage::Failed(e);
         }
     }
-    /// A timer goes on in the next copy.
+    /// Save transitions, never the once-per-second countdown.
+    pub fn timer_changed(&mut self) {
+        self.cancel(Tick::Second);
+        self.dirty |= topic::TIMER;
+        if !self.run.trial {
+            self.unsaved.timer = true;
+            self.after(Tick::Save, 0);
+        }
+    }
+
     fn keep_timer(&self) -> std::io::Result<()> {
+        if self.run.trial {
+            return Ok(());
+        }
+        let path = file("timer.json");
         if let Some(t) = &self.st.timer {
             let t = KeptTimer { total: t.total, left: t.left().as_millis() as i64, at: util::now(), paused: t.paused.is_some(), focus: t.focus };
-            store::save(&file("timer.json"), &t)?;
+            store::save(&path, &t)?;
+        } else if let Err(e) = std::fs::remove_file(path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(e);
+            }
         }
         Ok(())
     }
@@ -2524,7 +2607,7 @@ impl App {
         }
         let len = smooth_core::date::exact(t.total);
         self.say(if t.focus { tr("Focus is over") } else { tr("Time is up") }, &len);
-        self.dirty |= topic::TIMER;
+        self.timer_changed();
     }
 
     // Settings and files.
@@ -2625,6 +2708,7 @@ impl App {
             self.st.code = None;
             self.cancel(Tick::Pill);
         }
+        self.st.stash.most = Some(now.feeds.remember);
         if !now.bar.home_tile.popups_enabled() || !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();
         }
@@ -2640,6 +2724,7 @@ impl App {
             self.later(Tick::Weather, 0);
         }
         if was.feeds.calendars != now.feeds.calendars {
+            self.calendar_request = self.calendar_request.wrapping_add(1);
             self.st.events.clear();
             self.later(Tick::Calendars, 0);
         }
@@ -2684,6 +2769,10 @@ impl App {
             crate::search::pins_changed(&mut self.st);
             self.check_start_folder();
         }
+        if was.bar.widgets.graphics_card != now.bar.widgets.graphics_card && self.stats_need.gpu {
+            self.stats_epoch = self.stats_epoch.wrapping_add(1);
+            self.request_stats();
+        }
         if was.bar.widgets.adapter != now.bar.widgets.adapter {
             self.st.traffic.clear();
             self.st.sampled.remove(&Island::Network);
@@ -2724,8 +2813,11 @@ impl App {
         if u.own {
             ok &= store::save(&file("events.json"), &st.own).is_ok();
         }
+        if u.timer {
+            ok &= self.keep_timer().is_ok();
+        }
         if u.stash {
-            ok &= store::save(&file("stash.json"), &st.stash).is_ok();
+            ok &= serde_json::to_vec(&st.stash).is_ok_and(|bytes| os::vault::write(&file("stash.json"), &bytes).is_ok());
         }
         if u.screen {
             ok &= store::save(&file("screen.json"), &st.screen).is_ok();
@@ -2747,6 +2839,7 @@ impl App {
     fn leave(&mut self) {
         self.screen_time();
         self.save();
+        let _ = self.to.notes.send(notify::Cmd::Stop);
         audio::stop_listening();
         keys::stop();
         tray::stop();

@@ -401,7 +401,7 @@ mod tests {
             }
             let panel = popover(&st, ctx, widgets[0].1, (300.0, 62.0));
             st.toast = Some(crate::state::Toast {
-                note: smooth_platform::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Test".into(), body: "Test".into(), at: st.now, face: None, link: None },
+                note: smooth_platform::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Test".into(), body: "Test".into(), at: st.now, ..Default::default() },
                 until: std::time::Instant::now() + std::time::Duration::from_secs(10),
                 to: crate::state::To::Sender,
             });
@@ -520,7 +520,7 @@ mod tests {
             st.tray.push(t);
         }
         st.toast = Some(crate::state::Toast {
-            note: smooth_platform::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Mail".into(), body: "A long notification".repeat(10), at: st.now, face: None, link: None },
+            note: smooth_platform::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Mail".into(), body: "A long notification".repeat(10), at: st.now, ..Default::default() },
             until: std::time::Instant::now() + std::time::Duration::from_secs(10),
             to: crate::state::To::Sender,
         });
@@ -546,7 +546,7 @@ mod tests {
         let sh = shared();
         let (mut ctx, mut st) = screen(1920.0, 1080.0);
         st.toast = Some(crate::state::Toast {
-            note: smooth_platform::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Mail".into(), body: "A message".into(), at: st.now, face: None, link: None },
+            note: smooth_platform::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Mail".into(), body: "A message".into(), at: st.now, ..Default::default() },
             until: std::time::Instant::now() + std::time::Duration::from_secs(10),
             to: crate::state::To::Sender,
         });

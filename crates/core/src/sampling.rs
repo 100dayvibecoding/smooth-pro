@@ -7,11 +7,14 @@ use std::time::Duration;
 pub enum Ranking {
     Cpu,
     Memory,
+    Gpu,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Demand {
     pub cpu: bool,
+    pub gpu: bool,
+    pub temperature: bool,
     pub memory: bool,
     pub network: bool,
     pub capacity: bool,
@@ -25,6 +28,8 @@ impl Demand {
     pub fn bar(&mut self, bar: &Bar, screen: Option<&Display>) {
         // The RAM switch and the slot used by the whole cluster are distinct.
         self.cpu |= bar.metric_on(Island::Cpu, screen);
+        self.gpu |= bar.metric_on(Island::Gpu, screen);
+        self.temperature |= self.gpu && bar.widgets.gpu == crate::config::GpuShows::Temperature;
         self.memory |= bar.metric_on(Island::Memory, screen);
         self.network |= bar.metric_on(Island::Network, screen);
         if bar.metric_on(Island::Disk, screen) {
@@ -39,6 +44,11 @@ impl Demand {
             Island::Cpu => {
                 self.cpu = true;
                 self.ranking = Some(Ranking::Cpu);
+            }
+            Island::Gpu => {
+                self.gpu = true;
+                self.temperature = true;
+                self.ranking = Some(Ranking::Gpu);
             }
             Island::Memory => {
                 self.memory = true;
@@ -56,6 +66,7 @@ impl Demand {
 
     pub fn settings(&mut self, item: Island) {
         match item {
+            Island::Gpu => self.gpu = true,
             Island::Network => self.adapters = true,
             Island::Disk => self.capacity = true,
             _ => {}
@@ -73,7 +84,7 @@ impl Demand {
     pub fn interval_ms(self, seconds: u8, overview: bool) -> u64 {
         if self.ranking.is_some() || self.disk_panel || overview {
             1000
-        } else if self.cpu || self.memory || self.network || self.activity {
+        } else if self.cpu || self.gpu || self.memory || self.network || self.activity {
             u64::from(seconds.max(1)) * 1000
         } else {
             30_000
@@ -81,7 +92,7 @@ impl Demand {
     }
 
     pub fn baseline_needed(self, old: Self) -> bool {
-        self.cpu && !old.cpu || self.network && !old.network || self.activity && !old.activity || self.ranking == Some(Ranking::Cpu) && old.ranking != self.ranking
+        self.cpu && !old.cpu || self.gpu && !old.gpu || self.network && !old.network || self.activity && !old.activity || self.ranking == Some(Ranking::Cpu) && old.ranking != self.ranking
     }
 }
 
@@ -95,12 +106,13 @@ mod tests {
     fn every_cluster_subset_reads_only_selected_sources() {
         let mut c = Config::first_run();
         c.bar.resource_cluster = true;
-        for mask in 0..32 {
+        c.bar.toggle_resource(Gpu);
+        for mask in 0..64 {
             c.bar.hidden_widgets = Island::RESOURCES.into_iter().enumerate().filter_map(|(n, i)| (mask & (1 << n) == 0).then_some(i)).collect();
             let mut demand = Demand::default();
             demand.bar(&c.bar, None);
-            assert_eq!(demand.active(), mask & 15 != 0);
-            assert_eq!([demand.cpu, demand.memory, demand.capacity, demand.network], [1, 2, 4, 8].map(|bit| mask & bit != 0));
+            assert_eq!(demand.active(), mask & 31 != 0);
+            assert_eq!([demand.cpu, demand.memory, demand.gpu, demand.capacity, demand.network], [1, 2, 4, 8, 16].map(|bit| mask & bit != 0));
             assert!(!demand.activity && demand.ranking.is_none());
         }
         c.bar.toggle_widget(Memory);
@@ -115,7 +127,7 @@ mod tests {
         let mut demand = Demand::default();
         demand.bar(&c.bar, None);
         assert!(demand.cpu && demand.memory && demand.network);
-        assert!(!demand.capacity && !demand.activity);
+        assert!(!demand.capacity && !demand.activity && !demand.gpu && !demand.temperature);
         let mut other = Display::default();
         other.enabled.insert(Disk, true);
         demand.bar(&c.bar, Some(&other));
@@ -124,6 +136,11 @@ mod tests {
         demand.detail(Disk);
         assert!(demand.activity && demand.disk_panel);
         assert_eq!(demand.capacity_period().as_secs(), 5);
+        let mut gpu = Demand::default();
+        gpu.settings(Gpu);
+        assert!(gpu.gpu && !gpu.temperature && gpu.ranking.is_none());
+        gpu.detail(Gpu);
+        assert!(gpu.temperature && gpu.ranking == Some(Ranking::Gpu));
         for (tile, rank) in [(Memory, Ranking::Memory), (Cpu, Ranking::Cpu)] {
             let mut widget = Demand::default();
             widget.settings(tile);

@@ -5,6 +5,7 @@ use crate::ui::*;
 use smooth_core::config::Island;
 use smooth_core::date::{span, Date};
 use smooth_core::i18n::{capital, tr, weekday, weekday_short};
+use smooth_core::sampling::Ranking;
 use smooth_core::{rect, Rect};
 use smooth_platform::media::{Button, Cmd, Player};
 use smooth_platform::wins::Win;
@@ -41,6 +42,8 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
                 (500.0, PAD * 2.0 + 34.0 + rows as f32 * RESOURCE_CARD_H + gaps + 12.0)
             }
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
+            Island::Gpu if st.stats.gpus.is_empty() => (374.0, 220.0),
+            Island::Gpu => (374.0, (PAD * 2.0 + 30.0 + 92.0 + 56.0 + 44.0 + TOP as f32 * 38.0).min(max)),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (360.0, (PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0).min(max)),
             Island::Ai => (414.0, (PAD * 2.0 + super::ai::height(st)).min(max).min(620.0)),
@@ -106,8 +109,8 @@ pub fn draw(ui: &mut Ui, w: &What) {
             let s = &st.stats;
             let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
             title(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)));
-            big(ui, &mut a, v, tr("in use"));
-            top(ui, a, true);
+            big(ui, &mut a, v, tr("in use"), &st.ram);
+            top(ui, a, Ranking::Memory);
         }
         Island::Cpu => {
             title(ui, &mut a, tr("Processor"), "");
@@ -121,7 +124,31 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 h.insert(0, 0.0);
             }
             ui.p.chart(r, &h, 2.0, load_color(&c, st.stats.cpu), true);
-            top(ui, a, false);
+            top(ui, a, Ranking::Cpu);
+        }
+        Island::Gpu => {
+            let Some(card) = st.stats.gpus.first() else {
+                return ui.empty(a, g::GPU, tr("Graphics card"), tr("No data"));
+            };
+            let heat = card.celsius.map(|t| degrees(st, t)).unwrap_or_default();
+            title(ui, &mut a, &card.name, &heat);
+            big(ui, &mut a, card.load, tr("GPU load"), st.gpu.of(card.id));
+            let mut r = a.cut_top(56.0);
+            ui.card(r);
+            r = r.inset(14.0, 9.0);
+            let mut row = r.cut_top(22.0);
+            let value = format!("{} / {}", bytes(card.used), bytes(card.total));
+            let width = ui.p.measure(&value, 12.5, 600) + 4.0;
+            ui.right(&value, row.cut_right(width), 12.5, 600, c.text);
+            ui.text(tr("Graphics memory"), row, 12.5, 500, c.dim);
+            let track = rect(r.x, r.cy() - 2.5, r.w, 5.0);
+            ui.p.fill(track, 2.5, c.track);
+            let used = (card.used as f32 / card.total.max(1) as f32).min(1.0);
+            if used > 0.0 {
+                ui.p.fill(rect(track.x, track.y, track.w * used, track.h), 2.5, load_color(&c, used));
+            }
+            a.cut_top(10.0);
+            top(ui, a, Ranking::Gpu);
         }
         Island::Network => {
             let adapter = &st.cfg.bar.widgets.adapter;
@@ -295,6 +322,10 @@ fn resource_cards(st: &State, monitor: isize) -> Vec<ResourceCard> {
     if st.metric_on(monitor, Island::Memory) {
         cards.push(ResourceCard { tile: Island::Memory, label: "RAM".into(), value: ResourceCardValue::Text(percent(ram)), glyph: g::MEMORY, fraction: Some(ram) });
     }
+    if st.metric_on(monitor, Island::Gpu) {
+        let (text, fraction) = gpu_value(st);
+        cards.push(ResourceCard { tile: Island::Gpu, label: "GPU".into(), value: ResourceCardValue::Text(text), glyph: g::GPU, fraction });
+    }
     if st.metric_on(monitor, Island::Disk) {
         let disk = st.disk().map_or_else(|| "—".into(), |d| bytes(d.free));
         let used = st.disk().map_or(0.0, |d| 1.0 - d.free as f32 / d.total.max(1) as f32);
@@ -310,7 +341,7 @@ fn resource_cards(st: &State, monitor: isize) -> Vec<ResourceCard> {
     cards
 }
 
-fn big(ui: &mut Ui, a: &mut Rect, v: f32, what: &str) {
+fn big(ui: &mut Ui, a: &mut Rect, v: f32, what: &str, history: &std::collections::VecDeque<f32>) {
     let c = ui.c;
     let r = a.cut_top(80.0);
     a.cut_top(12.0);
@@ -320,8 +351,8 @@ fn big(ui: &mut Ui, a: &mut Rect, v: f32, what: &str) {
     ui.p.ring(ring.cx(), ring.cy(), 24.0, 6.0, v, load_color(&c, v), c.track);
     q.cut_left(16.0);
     let plot = q.cut_right((q.w - 94.0).max(0.0)).inset(2.0, 17.0);
-    if ui.st.ram.len() >= 2 && plot.w > 24.0 {
-        let history: Vec<_> = ui.st.ram.iter().copied().collect();
+    if history.len() >= 2 && plot.w > 24.0 {
+        let history: Vec<_> = history.iter().copied().collect();
         ui.p.chart(plot, &history, 2.0, load_color(&c, v), true);
     }
     ui.text(&percent(v), rect(q.x, q.cy() - 25.0, q.w, 32.0), 26.0, 600, c.text);
@@ -338,15 +369,28 @@ fn share(v: f32) -> String {
         s
     }
 }
-fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
+fn top(ui: &mut Ui, mut a: Rect, order: Ranking) {
     let (st, c) = (ui.st, ui.c);
-    ui.text(if memory { tr("Takes the most memory") } else { tr("Works the hardest") }, a.cut_top(28.0), 12.5, 600, c.dim);
+    let label = match order {
+        Ranking::Memory => tr("Takes the most memory"),
+        Ranking::Cpu => tr("Works the hardest"),
+        Ranking::Gpu => tr("Highest GPU usage"),
+    };
+    ui.text(label, a.cut_top(28.0), 12.5, 600, c.dim);
     a.cut_top(6.0);
-    for p in st.top.iter().take(TOP) {
+    if st.top.is_empty() && order == Ranking::Gpu {
+        ui.center(tr("No active apps"), a, 13.0, 400, c.faint);
+    }
+    for p in st.top.iter().take(TOP.min((a.h / 38.0) as usize)) {
         let mut r = a.cut_top(38.0);
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
         r.cut_left(10.0);
-        ui.right(&if memory { bytes(p.memory) } else { share(p.cpu) }, r.cut_right(74.0), 12.5, 600, c.text);
+        let value = match order {
+            Ranking::Memory => bytes(p.memory),
+            Ranking::Cpu => share(p.cpu),
+            Ranking::Gpu => share(p.gpu),
+        };
+        ui.right(&value, r.cut_right(74.0), 12.5, 600, c.text);
         ui.text(&st.app_name(&p.exe), r, 13.0, 400, c.text);
     }
 }

@@ -56,7 +56,7 @@ fn report(st: &State, now: i64) -> Vec<Line> {
     let status = |active: bool, time| if active { last(time) } else { tr("Paused").into() };
     lines.push(Line::new(tr("Last readings"), ""));
     let need = d.demand;
-    for (tile, active) in [(Island::Cpu, need.cpu), (Island::Memory, need.memory), (Island::Disk, need.capacity), (Island::Network, need.network)] {
+    for (tile, active) in [(Island::Cpu, need.cpu), (Island::Gpu, need.gpu), (Island::Memory, need.memory), (Island::Disk, need.capacity), (Island::Network, need.network)] {
         lines.push(Line::new(island_name(tile), status(active, st.sampled.get(&tile).copied())));
     }
     let bluetooth = match st.net.bluetooth {

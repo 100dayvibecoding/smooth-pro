@@ -6,7 +6,7 @@ use smooth_compose::Align;
 use smooth_core::agents::Phase;
 use smooth_core::bluetooth::Device;
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Ai, BluetoothIcon, Count, Detail, DiskShows, Gauge, HomeIdle, HomeMode, Indicator, Island, Rate, WidgetAction};
+use smooth_core::config::{Ai, BluetoothIcon, Count, Detail, DiskShows, Gauge, GpuShows, HomeIdle, HomeMode, Indicator, Island, Rate, WidgetAction};
 use smooth_core::date::{countdown, minutes, span, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, tr};
@@ -133,6 +133,13 @@ fn detail(st: &State, monitor: isize, i: Island) -> String {
         Island::Memory if st.cfg.bar.resource_cluster => resource_detail(st, monitor),
         Island::Memory if s.mem_total > 0 => format!("{}, {}", percent(s.mem_used as f32 / s.mem_total as f32), bytes(s.mem_used)),
         Island::Cpu => percent(s.cpu),
+        Island::Gpu => s.gpus.first().map_or_else(
+            || tr("No data").into(),
+            |card| {
+                let heat = card.celsius.map(|t| format!(" · {}", degrees(st, t))).unwrap_or_default();
+                format!("{} · {} · {} / {}{heat}", card.name, percent(card.load), bytes(card.used), bytes(card.total))
+            },
+        ),
         Island::Disk => st.disk().map_or_else(
             || tr("Drive unavailable").into(),
             |d| match st.cfg.bar.disk {
@@ -191,6 +198,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Memory if st.cfg.bar.resource_cluster => w("Resource cluster"),
         Island::Memory => w("Memory"),
         Island::Cpu => w("Processor"),
+        Island::Gpu => w("Graphics card"),
         Island::Disk => w("Disks"),
         Island::Network => w("Network"),
         Island::Bluetooth => Some((tr("Bluetooth batteries").to_string(), Act::Toggle(What::Quick(Quick::Bluetooth)))),
@@ -336,16 +344,32 @@ fn usage(f: &mut Flow, st: &State, cpu: bool) {
         if mode != Gauge::Chart {
             f.gap(8.0);
         }
-        f.add(52.0, |ui, r| {
-            let mut data = [0.0; 30];
-            for (slot, &value) in data.iter_mut().rev().zip(history.iter().rev()) {
-                *slot = value;
-            }
-            ui.p.chart(rect(r.x, r.cy() - 10.0, r.w, 20.0), &data, 1.6, color, true);
-        });
+        history_chart(f, history, color);
     } else if auto && !cpu && !st.cfg.bar.compact_widgets {
         f.gap(6.0);
         f.sized(&bytes(s.mem_used), &bytes(s.mem_total), 12.5, 400, c.dim);
+    }
+}
+
+fn history_chart(f: &mut Flow, history: &std::collections::VecDeque<f32>, color: Color) {
+    f.add(52.0, |ui, r| {
+        let mut data = [0.0; 30];
+        for (slot, &value) in data.iter_mut().rev().zip(history.iter().rev()) {
+            *slot = value;
+        }
+        ui.p.chart(rect(r.x, r.cy() - 10.0, r.w, 20.0), &data, 1.6, color, true);
+    });
+}
+
+pub(super) fn gpu_value(st: &State) -> (String, Option<f32>) {
+    let Some(card) = st.stats.gpus.first() else { return ("—".into(), None) };
+    match st.cfg.bar.widgets.gpu {
+        GpuShows::Memory if card.total > 0 => {
+            let load = (card.used as f32 / card.total as f32).min(1.0);
+            (percent(load), Some(load))
+        }
+        GpuShows::Temperature => (card.celsius.map_or_else(|| percent(card.load), |t| degrees(st, t)), Some(card.load)),
+        _ => (percent(card.load), Some(card.load)),
     }
 }
 
@@ -516,6 +540,17 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     match i {
         Island::Memory if st.cfg.bar.resource_cluster => resource_cluster(f, st, ctx.monitor),
         Island::Memory | Island::Cpu => usage(f, st, i == Island::Cpu),
+        Island::Gpu => {
+            let (value, load) = gpu_value(st);
+            let c = f.c;
+            compact_metric(f, &value, g::GPU, load.unwrap_or_default(), load_color(&c, load.unwrap_or_default()), st.cfg.bar.compact_widgets);
+            if !st.cfg.bar.compact_widgets && st.cfg.bar.widgets.gpu == GpuShows::Load {
+                if let Some(card) = st.stats.gpus.first() {
+                    f.gap(8.0);
+                    history_chart(f, st.gpu.of(card.id), c.accent);
+                }
+            }
+        }
         Island::Media => player(f, st),
         Island::Timer => timer_tile(f, st),
         Island::Disk => storage(f, st),
@@ -727,6 +762,15 @@ fn resource_cluster(f: &mut Flow, st: &State, monitor: isize) {
         compact_metric(f, &percent(ram), g::MEMORY, ram, load_color(&c, ram), dense);
         has_previous = true;
     }
+    if st.metric_on(monitor, Island::Gpu) {
+        if has_previous {
+            divider(f, dense);
+        }
+        let (value, load) = gpu_value(st);
+        let load = load.unwrap_or_default();
+        compact_metric(f, &value, g::GPU, load, load_color(&c, load), dense);
+        has_previous = true;
+    }
     if st.metric_on(monitor, Island::Disk) {
         if has_previous {
             divider(f, dense);
@@ -774,6 +818,9 @@ fn resource_detail(st: &State, monitor: isize) -> String {
     if st.metric_on(monitor, Island::Memory) {
         parts.push(format!("RAM {}", percent(ram)));
     }
+    if st.metric_on(monitor, Island::Gpu) {
+        parts.push(format!("GPU {}", gpu_value(st).0));
+    }
     if st.metric_on(monitor, Island::Disk) {
         let disk = st.disk().map_or_else(|| "—".into(), |d| bytes(d.free));
         parts.push(format!("Disk {disk}"));
@@ -812,7 +859,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         let a = r.center((r.w - 2.0).min(42.0), r.h - 4.0);
         ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw: Drawn::Mark, magnify: true });
         let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
-        s.alt = Act::Open(What::Menu(Menu::Power));
+        s.alt = Act::Open(What::Menu(Menu::Tools));
         s.pic = Some(START.into());
     });
     let tasks = st.tasks_on(ctx.monitor);

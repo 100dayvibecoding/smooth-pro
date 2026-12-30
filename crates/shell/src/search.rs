@@ -31,7 +31,39 @@ const PAGES: &[(&str, &str, char)] = &[
     ("Night light", "ms-settings:nightlight", g::NIGHT),
     ("Taskbar", "ms-settings:taskbar", g::APPS),
     ("About this PC", "ms-settings:about", g::INFO),
+    ("Device Manager", "devmgmt.msc", g::CPU),
+    ("Computer Management", "compmgmt.msc", g::SCREEN),
+    ("Disk Management", "diskmgmt.msc", g::DISK),
+    ("Services", "services.msc", g::SETTINGS),
+    ("Windows features", "OptionalFeatures.exe", g::ADD),
+    ("Event Viewer", "eventvwr.msc", g::INFO),
+    ("Task Scheduler", "taskschd.msc", g::TIMER),
+    ("Control Panel", "control.exe", g::SETTINGS),
+    ("Task Manager", "taskmgr.exe", g::SPEED),
 ];
+
+/// Share the installed Windows tools between Start search and the Win+X menu.
+pub fn windows_tools() -> &'static [(&'static str, String, char)] {
+    static TOOLS: std::sync::OnceLock<Vec<(&str, String, char)>> = std::sync::OnceLock::new();
+    TOOLS.get_or_init(|| {
+        let system = smooth_platform::util::system_dir();
+        PAGES
+            .iter()
+            .filter_map(|&(name, target, glyph)| {
+                let path = if target.contains(':') {
+                    target.to_string()
+                } else {
+                    let file = system.as_ref()?.join(target);
+                    if !file.is_file() {
+                        return None;
+                    }
+                    file.to_string_lossy().into_owned()
+                };
+                Some((name, path, glyph))
+            })
+            .collect()
+    })
+}
 
 fn hit(title: &str, sub: &str, icon: IconRef, kind: &'static str, act: Act, score: i32) -> Hit {
     Hit { title: title.into(), sub: sub.into(), icon, act, kind, more: vec![], score }
@@ -101,8 +133,9 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         return vec![];
     }
     let mut v = vec![];
-    if let Some(x) = calc::eval(q) {
-        let s = calc::show(x);
+    let comma = smooth_platform::util::decimal_comma();
+    if let Some(x) = calc::eval(q, comma, comma && smooth_platform::util::thousand_points()) {
+        let s = calc::show(x, comma);
         v.push(hit(&s, q, IconRef::Glyph(g::CALC), tr("Result"), Act::Copy(s.replace(' ', "")), 1000));
     }
     let words: Vec<&str> = q.split_whitespace().collect();
@@ -120,7 +153,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         v.push(hit(&format!("{}: {}", name, words[1..].join(" ")), "", IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(url), 950));
     }
     for a in &st.apps {
-        if let Some(s) = search::score(q, &a.name) {
+        if let Some(s) = search::score(q, &a.name).max(search::program_score(q, &a.target)) {
             // Something already open or pinned is more likely to be meant.
             let known = st.tasks.iter().any(|t| t.id == a.id) as i32 * 25;
             v.push(app_hit(st, &a.id, s + known));
@@ -147,7 +180,6 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Clipboard", g::STASH, Act::Open(What::Clips)),
         ("Colour picker", g::PICKER, Act::ColorPicker),
         ("Spotify", g::PLAY, Act::Url("spotify:".into())),
-        ("Task Manager", g::SPEED, Act::Url("taskmgr.exe".into())),
         ("Weather", g::SUN, Act::Open(What::Weather)),
     ];
     for (name, glyph, act) in commands {
@@ -161,15 +193,18 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             Act::Open(What::Settings(Page::General)) => &[tr("Language"), "Tiếng Việt", "English", "Polski"],
             _ => &[],
         };
-        let score = [tr(name), name].into_iter().chain(aliases.iter().copied()).filter_map(|label| search::score(q, label)).max();
+        let score = [tr(name), name].into_iter().chain(aliases.iter().copied()).filter_map(|label| search::score_exact(q, label)).max();
         if let Some(s) = score {
             v.push(hit(tr(name), smooth_core::APP, IconRef::Glyph(glyph), tr("Command"), act, s - 30));
         }
     }
-    for (name, url, glyph) in PAGES {
-        if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)) {
-            v.push(hit(tr(name), tr("Windows settings"), IconRef::Glyph(*glyph), tr("Settings"), Act::Url(url.to_string()), s - 45));
+    for (name, target, glyph) in windows_tools() {
+        let score = search::score(q, tr(name)).max(search::score(q, name)).max(search::program_score(q, target));
+        let Some(score) = score else { continue };
+        if v.iter().any(|h| matches!(&h.act, Act::Launch(id) if st.app(id).is_some_and(|a| a.target.eq_ignore_ascii_case(target)))) {
+            continue;
         }
+        v.push(hit(tr(name), tr("Windows settings"), IconRef::Glyph(*glyph), tr("Settings"), Act::Url(target.clone()), score - 45));
     }
     for w in &st.wins {
         if q.chars().count() >= 3 {
@@ -208,6 +243,19 @@ mod tests {
         let mut st = State::new(Default::default(), look);
         st.apps = ["Notepad", "Notion", "Steam", "Calculator"].iter().map(|n| smooth_platform::apps::App { id: n.to_lowercase(), name: n.to_string(), ..Default::default() }).collect();
         st
+    }
+    #[test]
+    fn system_tools_are_found_by_name_and_file_only_once() {
+        let mut st = state();
+        let file = smooth_platform::util::system_dir().unwrap().join("devmgmt.msc").to_string_lossy().into_owned();
+        for query in ["Device Manager", "devmgmt", "devmgmt.msc"] {
+            assert!(matches!(&results(&st, query)[0].act, Act::Url(url) if url == &file));
+        }
+        st.apps[0].name = "Device Manager".into();
+        st.apps[0].target = file;
+        let found = results(&st, "devmgmt");
+        assert!(matches!(&found[0].act, Act::Launch(_)));
+        assert_eq!(found.iter().filter(|h| h.title == "Device Manager").count(), 1);
     }
     #[test]
     fn the_obvious_answer_comes_first() {

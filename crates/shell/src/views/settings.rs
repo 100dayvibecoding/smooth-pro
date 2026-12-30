@@ -283,6 +283,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Apps => tr("Apps"),
         Island::Memory => tr("Memory"),
         Island::Cpu => tr("Processor"),
+        Island::Gpu => tr("Graphics card"),
         Island::Disk => tr("Disks"),
         Island::Network => tr("Network"),
         Island::Bluetooth => tr("Bluetooth batteries"),
@@ -300,6 +301,7 @@ pub(super) fn tile(i: Island) -> (char, &'static str) {
         Island::Pill => (g::HOME, tr("Home")),
         Island::Apps => (g::APPS, tr("Start + apps")),
         Island::Cpu => (g::CPU, "CPU"),
+        Island::Gpu => (g::GPU, "GPU"),
         Island::Memory => (g::MEMORY, "RAM"),
         Island::Disk => (g::DISK, tr("Disk")),
         Island::Network => (g::NETWORK, island_name(i)),
@@ -554,7 +556,7 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Spacing and details"));
             l.pixels(tr("Space between tiles"), cfg.bar.spacing as f32, Bar::SPACING_MIN as f32, Bar::SPACING_MAX as f32, Slide::Spacing);
             l.toggle(tr("Compact widgets"), tr("Shorter CPU, RAM and disk readings"), cfg.bar.compact_widgets, |c| c.bar.compact_widgets ^= true);
-            l.toggle(tr("Resource cluster"), tr("Group CPU, RAM, Disk, Network and AI limits in one tile"), cfg.bar.resource_cluster, |c| c.bar.resource_cluster ^= true);
+            l.toggle(tr("Resource cluster"), tr("Group CPU, RAM, GPU, Disk, Network and AI limits in one tile"), cfg.bar.resource_cluster, |c| c.bar.resource_cluster ^= true);
             if cfg.bar.resource_cluster {
                 l.section(tr("Cluster contents"));
                 l.note(tr("Choose which metrics appear inside the resource cluster."));
@@ -742,7 +744,7 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Keys => {
             l.section(tr("Taken over from Windows"));
-            l.toggle(tr("Windows key"), tr("Start, Win+1–9, Win+A, Win+B, Win+N, Win+S"), cfg.general.win_key, |c| c.general.win_key ^= true);
+            l.toggle(tr("Windows key"), tr("Start, Win+1–9, Win+A, Win+B, Win+N, Win+S, Win+X"), cfg.general.win_key, |c| c.general.win_key ^= true);
             l.toggle("Alt+Tab", tr("Type to filter. Hover for × or press Del to close a window."), cfg.general.alt_tab, |c| c.general.alt_tab ^= true);
             let volume = if cfg.bar.home_tile.popups_enabled() { tr("The pill shows the volume instead of the Windows bubble") } else { tr("Adjust volume with Home popups off") };
             l.toggle(tr("Volume keys"), volume, cfg.general.media_keys, |c| c.general.media_keys ^= true);
@@ -759,6 +761,7 @@ fn rows(l: &mut List, p: Page) {
                 ("Win + Shift + 1…9", tr("New window of that app")),
                 ("Win + A", tr("Quick settings")),
                 ("Win + B", tr("Apps in the background")),
+                ("Win + X", tr("Windows tools")),
                 ("Win + N", tr("Calendar and notifications")),
                 ("Win + Space", tr("Keyboard layout")),
                 ("Win + V", tr("What you copied")),
@@ -801,7 +804,7 @@ fn rows(l: &mut List, p: Page) {
                     })),
                 );
             }
-            l.field(tr("Add a calendar"), tr("Private .ics address from Google, Outlook or Apple"), Field::Calendar, "https://…");
+            l.field(tr("Add a calendar"), tr("Use an HTTPS address or a local .ics file"), Field::Calendar, "https://…");
             l.section(tr("Accounts"));
             l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
         }
@@ -809,6 +812,11 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("What stays here"));
             l.note(tr("There is no account and no tracking. Notes, codes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
+            if cfg.feeds.clipboard {
+                l.pick(tr("History size"), tr("Texts and file lists"), picks!(cfg.feeds.remember, feeds.remember; "50" => 50, "150" => 150, "500" => 500));
+                l.pick(tr("Clear unpinned items"), "", picks!(cfg.feeds.forget_days, feeds.forget_days; tr("Never") => 0, tr("1 day") => 1, tr("7 days") => 7, tr("30 days") => 30));
+                l.note(tr("Windows encrypts your history and new pictures for this account. Opening, editing, showing or dragging a picture as a file makes it a regular PNG."));
+            }
             l.section(tr("What goes online"));
             if cfg!(feature = "msi") {
                 l.note(tr("Automatic checks ask GitHub for the latest stable release. You can turn them off in Updates."));
@@ -874,6 +882,9 @@ fn accent(l: &mut List) {
 }
 
 fn short_url(u: &str) -> String {
+    if let Some(name) = crate::jobs::local_calendar(u).and_then(std::path::Path::file_name) {
+        return name.to_string_lossy().into_owned();
+    }
     let host = u.split("//").nth(1).unwrap_or(u).split('/').next().unwrap_or(u);
     format!("{host}/…")
 }

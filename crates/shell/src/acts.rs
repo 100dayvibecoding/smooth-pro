@@ -11,6 +11,7 @@ use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
+use smooth_core::toast::Click;
 use smooth_core::{quickadd, Rect};
 use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
@@ -189,13 +190,11 @@ impl App {
                         None => t.paused = Some(t.left()),
                     }
                 }
-                self.cancel(Tick::Second);
-                self.dirty |= topic::TIMER;
+                self.timer_changed();
             }
             Act::TimerStop => {
                 self.st.timer = None;
-                self.cancel(Tick::Second);
-                self.dirty |= topic::TIMER;
+                self.timer_changed();
             }
 
             Act::Tab(t) => {
@@ -205,6 +204,33 @@ impl App {
             }
             Act::Paste(id) => self.paste(id),
             Act::StashCopy(id) => self.copy_item(id),
+            Act::ReadImage(id) => {
+                if self.st.reading_image {
+                    return;
+                }
+                let Some(StashKind::Image(path)) = self.st.stash.get(id).map(|item| &item.kind) else { return };
+                let path = path.clone();
+                self.st.reading_image = true;
+                self.dirty |= topic::LISTS | topic::VIEW;
+                let sequence = clipboard::sequence();
+                let link = self.link.clone();
+                util::thread("text-from-image", move || {
+                    let text = smooth_platform::ocr::read(&path).ok().map(|lines| smooth_core::stash::read_text(&lines));
+                    link.send(jobs::Msg::ReadImage(sequence, text));
+                });
+            }
+            Act::ShowQr(id) => {
+                if self.st.qr.as_ref().is_some_and(|(item, _)| *item == id) {
+                    self.st.qr = None;
+                } else {
+                    let Some(url) = self.st.stash.get(id).and_then(|item| item.link()) else { return };
+                    self.st.qr = smooth_core::qr::code(url).map(|code| (id, code));
+                    if self.st.qr.is_none() {
+                        self.say(tr("QR code"), tr("This link is too long for a QR code"));
+                    }
+                }
+                self.dirty |= topic::LISTS | topic::VIEW;
+            }
             Act::Sort(s) => self.sort_clips(s),
             Act::Edit(p) => self.draw_on(p),
             Act::StashPin(id) => {
@@ -243,12 +269,19 @@ impl App {
                 }
             }
             Act::NoteOpen(id) => {
-                let note = self.st.notes.iter().find(|n| n.id == id).or(self.st.toast.as_ref().map(|t| &t.note)).cloned();
+                let note = self.st.notes.iter().find(|n| n.id == id).or_else(|| self.st.toast.as_ref().map(|t| &t.note).filter(|n| n.id == id)).cloned();
                 self.dismiss(id);
-                match note {
-                    Some(notify::Note { link: Some(l), .. }) => self.act(Act::Url(l), at),
-                    Some(n) if !n.aumid.is_empty() => self.show(&self.st.sender(&n)),
-                    _ => {}
+                self.cancel(Tick::NotificationReply);
+                self.unanswered = None;
+                self.notification_request = self.notification_request.wrapping_add(1);
+                if let Some(n) = note {
+                    let sender = self.st.sender(&n);
+                    match n.click {
+                        Some(Click::Open(url)) => self.act(Act::Url(url), at),
+                        Some(click) if !n.aumid.is_empty() => self.hand_over(sender, n.aumid, click),
+                        _ if !n.aumid.is_empty() => self.show(&sender),
+                        _ => {}
+                    }
                 }
             }
             Act::NoteDismiss(id) => self.dismiss(id),
@@ -424,6 +457,7 @@ impl App {
                         // Our own panel should not be in the picture.
                         std::thread::sleep(Duration::from_millis(350));
                     }
+                    smooth_platform::vault::lend(&u);
                     if spotify {
                         util::open_spotify(&u);
                     } else {
@@ -434,7 +468,10 @@ impl App {
             Act::Reveal(p) => {
                 self.expect();
                 self.close(false);
-                util::thread("open", move || util::reveal(&p));
+                util::thread("open", move || {
+                    smooth_platform::vault::lend(&p);
+                    util::reveal(&p);
+                });
             }
             Act::Copy(t) => {
                 if self.copy(&t) {
@@ -535,8 +572,25 @@ impl App {
             }
         }
     }
+    /// Let the sender choose the conversation. Never start it twice if its window is still opening.
+    fn hand_over(&mut self, id: String, aumid: String, click: Click) {
+        let request = self.notification_request;
+        let front = wins::foreground();
+        self.expect();
+        self.close(false);
+        let open = self.st.wins.iter().any(|w| self.st.owner.get(&w.hwnd) == Some(&id));
+        self.unanswered = Some((id, front));
+        // A cold start can take a few seconds. Discard stale replies either way.
+        self.later(Tick::NotificationReply, if open { 1000 } else { 5000 });
+        let link = self.link.clone();
+        util::thread("notification-click", move || {
+            if !notify::clicked(&aumid, &click) {
+                link.send(jobs::Msg::Unheard(request));
+            }
+        });
+    }
     /// A click on something an app said: bring it forward. Unlike a click on its icon, this never puts it away.
-    fn show(&mut self, id: &str) {
+    pub(crate) fn show(&mut self, id: &str) {
         // On whatever screen it is.
         let all: Vec<isize> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd).is_some_and(|o| o == id)).map(|w| w.hwnd).collect();
         let Some(w) = smooth_core::tasks::to_show(&all, self.st.active) else {
@@ -565,8 +619,7 @@ impl App {
     }
     fn timer(&mut self, secs: i64, focus: bool) {
         self.st.timer = Some(Timer { total: secs, ends: Instant::now() + Duration::from_secs(secs.max(1) as u64), paused: None, focus });
-        self.cancel(Tick::Second);
-        self.dirty |= topic::TIMER;
+        self.timer_changed();
         if self.panel() == Some(&What::Start) {
             self.close(true);
         }
@@ -677,10 +730,8 @@ impl App {
                 }
             }
             Field::Calendar => {
-                let url = text.replacen("webcal://", "https://", 1);
-                if url.starts_with("http://") {
-                    self.say(tr("Only addresses that start with https:// work"), "");
-                } else if url.starts_with("https://") {
+                let url = text.trim_matches('"').replacen("webcal://", "https://", 1);
+                if url.starts_with("https://") || jobs::local_calendar(&url).is_some_and(|path| path.is_file()) {
                     clear(self);
                     self.set_field(None);
                     self.set(|c| {
@@ -688,6 +739,8 @@ impl App {
                             c.feeds.calendars.push(url)
                         }
                     });
+                } else if !url.is_empty() {
+                    self.say(tr("Add a calendar"), tr("Use an HTTPS address or a local .ics file"));
                 }
             }
             Field::Limits => {

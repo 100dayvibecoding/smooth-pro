@@ -30,7 +30,7 @@ pub(super) fn weeks(st: &State, full: bool) -> usize {
     ((first.days() - start.days()) as usize + first.month_len() as usize).div_ceil(7)
 }
 pub(super) fn agenda_height(st: &State) -> f32 {
-    let n = st.agenda(st.day).len();
+    let n = st.appointments(st.day).take(4).count();
     if n == 0 {
         40.0
     } else {
@@ -364,14 +364,20 @@ pub(super) fn notifications(ui: &mut Ui, mut a: Rect) {
     for n in &st.notes {
         let mut r = a.cut_top(h);
         let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
-        ui.spot(hit, &format!("{}: {}. {}", n.app, n.title, n.body), 12.0, Act::NoteOpen(n.id));
+        ui.spot(hit, &format!("{}: {}. {}", n.whole_sender(), n.title, n.body), 12.0, Act::NoteOpen(n.id));
         r.cut_left(8.0);
         ui.sender(n, r.cut_left(34.0).center(32.0, 32.0));
         r.cut_left(10.0);
         ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
         ui.right(&ago(st, n.at), rect(r.right() - 60.0, r.y + 8.0, 56.0, 16.0), 11.5, 400, c.faint);
         ui.text(&n.title, rect(r.x, r.y + 6.0, r.w - 64.0, 20.0), 13.0, 600, c.text);
-        let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
+        let body = if n.body.is_empty() {
+            n.whole_sender()
+        } else if let Some(source) = &n.source {
+            format!("{source} · {}", n.body.replace('\n', " "))
+        } else {
+            n.body.replace('\n', " ")
+        };
         ui.p.text(&body, rect(r.x, r.y + 25.0, r.w, 32.0), smooth_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
     }
     ui.button(a.cut_top(34.0).center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
@@ -418,9 +424,9 @@ pub(super) fn calendar(ui: &mut Ui, mut a: Rect, full: bool) {
                 c.text
             };
             ui.center(&d.d.to_string(), rect(q.x, q.y - 1.0, q.w, q.h - 4.0), 13.5, 600, col);
-            for k in 0..st.agenda(d).len().min(3) {
-                let n = st.agenda(d).len().min(3) as f32;
-                ui.p.circle(q.cx() + (k as f32 - (n - 1.0) / 2.0) * 5.0, q.bottom() - 6.5, 1.7, if on { c.on_accent } else { c.accent });
+            let n = st.appointments(d).take(3).count();
+            for k in 0..n {
+                ui.p.circle(q.cx() + (k as f32 - (n as f32 - 1.0) / 2.0) * 5.0, q.bottom() - 6.5, 1.7, if on { c.on_accent } else { c.accent });
             }
             ui.spot(q, &long_date(d), 12.0, Act::Day(d)).role = Role::Radio(on);
         }
@@ -430,7 +436,7 @@ pub(super) fn calendar(ui: &mut Ui, mut a: Rect, full: bool) {
     if list.is_empty() {
         ui.text(tr("Nothing planned"), a.cut_top(40.0).inset(4.0, 0.0), 13.0, 400, c.dim);
     }
-    for (i, (start, end, title, place, own)) in list.iter().take(4).enumerate() {
+    for (i, AgendaItem { start, end, title, place, own, link }) in list.iter().take(4).enumerate() {
         let mut r = a.cut_top(40.0).inset(0.0, 2.0);
         ui.p.fill(r, 11.0, c.card);
         let all_day = end - start >= 86400 || minutes(*start) == 0 && (own.is_some() || end > start && minutes(*end) == 0);
@@ -441,6 +447,10 @@ pub(super) fn calendar(ui: &mut Ui, mut a: Rect, full: bool) {
         ui.text(&when, r.cut_left(62.0), 12.5, 600, c.dim);
         if let Some(k) = own {
             ui.icon_button(r.cut_right(32.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::EventDelete(*k));
+        }
+        if let Some(url) = link {
+            let label = tr("Join meeting");
+            ui.icon_button(r.cut_right(32.0).center(26.0, 26.0), g::LINK, label, Act::Url((*url).into())).tip = Some(label.into());
         }
         if i == 3 && list.len() > 4 {
             ui.right(&format!("+{}", list.len() - 4), r.cut_right(34.0).inset(6.0, 0.0), 12.0, 600, c.dim);

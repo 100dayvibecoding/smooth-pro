@@ -352,6 +352,26 @@ fn items(st: &State, sh: &Shared, mut ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             i(g::CLOCK, tr("Adjust date and time"), Act::Url("ms-settings:dateandtime".into())),
             i(g::SETTINGS, tr("Notification settings"), Act::Url("ms-settings:notifications".into())),
         ],
+        Menu::Tools => {
+            let mut v = vec![];
+            for name in
+                ["Installed apps", "Device Manager", "Network and internet", "Disk Management", "Computer Management", "Services", "Event Viewer", "Task Scheduler", "Control Panel", "Task Manager"]
+            {
+                if let Some((_, path, glyph)) = search::windows_tools().iter().find(|t| t.0 == name) {
+                    v.push(i(*glyph, tr(name), Act::Url(path.clone())));
+                }
+            }
+            v.extend([
+                None,
+                i(g::SETTINGS, tr("Windows settings"), Act::Url("ms-settings:".into())),
+                i(g::SEARCH, tr("Start and search"), Act::Open(What::Start)),
+                i(g::HIDE, tr("Show desktop"), Act::Desktop),
+                None,
+                i(g::APPS, tr("Smooth Pro settings"), Act::Open(What::Settings(Page::General))),
+                i(g::POWER, tr("Shut down or sign out"), Act::Open(What::Menu(Menu::Power))),
+            ]);
+            v
+        }
         Menu::Power => vec![
             i(g::HOME, tr("Open Home panel"), Act::Open(What::Home)),
             i(g::APPS, tr("Taskbar layout"), Act::Open(What::Settings(Page::Bar))),
@@ -390,6 +410,7 @@ fn items(st: &State, sh: &Shared, mut ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                 }
                 StashKind::Text(_) if x.link().is_some() => v.extend(x.link().map(|l| i(g::GLOBE, tr("Open link"), Act::Url(l.into())))),
                 StashKind::Image(p) => {
+                    v.push(i(g::TEXT, tr("Copy text from image"), Act::ReadImage(*id)));
                     v.extend([i(g::WINDOW, tr("Open"), Act::Url(p.clone())), i(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()))])
                 }
                 _ => {}

@@ -32,10 +32,12 @@ pub enum Msg {
     Screens(Vec<os::power::Screen>),
     InUse(os::privacy::InUse),
     Notes(os::notify::Event),
+    Unheard(u64),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
     Stats(Sample),
     Copied(Copied),
+    ReadImage(u32, Option<String>),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
     /// It has been let go; `true` when somebody took it.
@@ -53,7 +55,7 @@ pub enum Msg {
     Files(String, Vec<os::files::Hit>),
     Weather(Option<Weather>),
     Towns(Vec<Town>),
-    Events(Vec<Event>),
+    Events(u64, Vec<Event>),
     Github(Vec<(Date, u8, u32)>),
     Limits(u64, Option<Vec<Plan>>),
     Claude(u64, crate::install::Claude),
@@ -151,6 +153,7 @@ pub fn clips(link: &Link) -> Sender<()> {
             let from = os::clipboard::owner_program().unwrap_or_default();
             let plain = |kind| Some(Copied { kind, picture: None, small: None });
             let c = os::clipboard::read_changed(0, &mut sequence).and_then(|c| match c {
+                os::clipboard::Clip::Text(t) if smooth_core::secrets::looks_secret(&t) => None,
                 os::clipboard::Clip::Text(t) => plain(StashKind::Text(t)),
                 os::clipboard::Clip::Files(f) => plain(StashKind::Files(f)),
                 os::clipboard::Clip::Image(p) => keep_picture(&p, None, &from),
@@ -182,10 +185,15 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
             std::fs::create_dir_all(&own).ok()?;
             let what = if shot { tr("Screenshot") } else { tr("Picture") };
             let path = own.join(format!("{what} {}.png", date::stamp(os::util::local_now())));
-            match png {
-                Some(b) => smooth_core::store::write_atomic(&path, b).ok()?,
-                None => os::image::save_png(&path, p).ok()?,
-            }
+            let encoded;
+            let data = match png {
+                Some(b) => b,
+                None => {
+                    encoded = os::image::png(p).ok()?;
+                    &encoded
+                }
+            };
+            os::vault::write(&path, data).ok()?;
             path
         }
     };
@@ -201,6 +209,7 @@ pub struct StatsRequest {
     pub epoch: u64,
     pub need: Demand,
     pub adapter: String,
+    pub graphics_card: String,
 }
 
 pub struct Sample {
@@ -216,7 +225,8 @@ pub fn stats(link: &Link) -> Sender<StatsRequest> {
     let link = link.clone();
     thread("stats", move || {
         let mut sampler = os::stats::Sampler::default();
-        let mut previous = StatsRequest { epoch: 0, need: Demand::default(), adapter: String::new() };
+        let mut cards = os::gpu::Cards::default();
+        let mut previous = StatsRequest { epoch: 0, need: Demand::default(), adapter: String::new(), graphics_card: String::new() };
         let mut adapters = Vec::new();
         let mut listed: Option<Instant> = None;
         while let Ok(first) = rx.recv() {
@@ -225,6 +235,9 @@ pub fn stats(link: &Link) -> Sender<StatsRequest> {
             if !need.active() || request.epoch.wrapping_sub(previous.epoch) > 1 || request.adapter != previous.adapter {
                 sampler = os::stats::Sampler::default();
                 listed = None;
+            }
+            if !need.gpu {
+                cards.rest();
             }
             if !need.active() {
                 previous = request;
@@ -236,8 +249,14 @@ pub fn stats(link: &Link) -> Sender<StatsRequest> {
                 listed = Some(Instant::now());
             }
             let index = if !need.network || request.adapter.is_empty() { 0 } else { adapters.iter().find(|a| a.1 == request.adapter).map_or(u32::MAX, |a| a.0) };
-            let (stats, read) = sampler.measure(index, need, need.disk_panel && !previous.need.disk_panel);
-            let top = need.ranking.map(|order| sampler.top(6, order == Ranking::Memory));
+            let (mut stats, read) = sampler.measure(index, need, need.disk_panel && !previous.need.disk_panel);
+            if need.gpu {
+                stats.gpus = cards.sample(need.temperature, &request.graphics_card);
+            }
+            let top = need.ranking.map(|order| match order {
+                Ranking::Gpu => cards.top(6),
+                Ranking::Cpu | Ranking::Memory => sampler.top(6, order == Ranking::Memory),
+            });
             let adapters = (list && need.adapters).then(|| adapters.clone());
             link.send(Msg::Stats(Sample { epoch: request.epoch, read, stats, top, adapters }));
             previous = request;
@@ -342,17 +361,19 @@ pub fn weather(link: &Link, t: &Town) {
     thread("weather", move || link.send(Msg::Weather(os::web::get(&url).ok().and_then(|j| feeds::weather(&j)))));
 }
 pub fn towns(link: &Link, name: &str) {
-    let lang = match smooth_core::i18n::language() {
-        smooth_core::config::Lang::Pl => "pl",
-        smooth_core::config::Lang::Vi => "vi",
-        _ => "en",
-    };
+    let lang = smooth_core::i18n::language_code();
     let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=6&language={lang}&name={}", smooth_core::search::encode(name));
     let link = link.clone();
     thread("towns", move || link.send(Msg::Towns(os::web::get(&url).map(|j| feeds::towns(&j)).unwrap_or_default())));
 }
-/// Calendars from last year to next year; a calendar that cannot be fetched keeps its last copy.
-pub fn calendars(link: &Link, urls: Vec<String>) {
+pub fn local_calendar(source: &str) -> Option<&std::path::Path> {
+    let path = std::path::Path::new(source);
+    let local = path.is_absolute() && !source.starts_with(['\\', '/']);
+    (local && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ics"))).then_some(path)
+}
+
+/// Use a complete cached calendar when an online request fails.
+pub fn calendars(link: &Link, request: u64, urls: Vec<String>) {
     let link = link.clone();
     thread("calendars", move || {
         let today = Date::of(os::util::local_now());
@@ -360,18 +381,24 @@ pub fn calendars(link: &Link, urls: Vec<String>) {
         let _ = std::fs::create_dir_all(&dir);
         let mut all = vec![];
         for u in &urls {
-            let copy = dir.join(format!("{:016x}.ics", hash(u)));
-            let text = match os::web::get(u) {
-                Ok(t) if t.contains("BEGIN:VCALENDAR") => {
-                    let _ = smooth_core::store::write_atomic(&copy, t.as_bytes());
-                    t
+            let text = if let Some(path) = local_calendar(u) {
+                ics::read_file(path, 8 << 20).unwrap_or_default()
+            } else if u.starts_with("https://") {
+                let copy = dir.join(format!("{:016x}.ics", hash(u)));
+                match os::web::get(u) {
+                    Ok(t) if ics::whole(&t) && t.lines().any(|l| l.trim().trim_start_matches('\u{feff}').eq_ignore_ascii_case("BEGIN:VCALENDAR")) => {
+                        let _ = smooth_core::store::write_atomic(&copy, t.as_bytes());
+                        t
+                    }
+                    _ => ics::read_file(&copy, 8 << 20).unwrap_or_default(),
                 }
-                _ => std::fs::read_to_string(&copy).unwrap_or_default(),
+            } else {
+                continue;
             };
             all.extend(ics::events(&text, today.add(-60), today.add(370), &to_local));
         }
         all.sort_by_key(|e| e.start);
-        link.send(Msg::Events(all));
+        link.send(Msg::Events(request, all));
     });
 }
 fn hash(s: &str) -> u64 {

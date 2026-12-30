@@ -48,9 +48,23 @@ pub fn startup_disabled() -> bool {
     util::reg_bytes(HKEY_CURRENT_USER, key, name).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0))
 }
 
+fn startup_target(link: &Path, program: &Path) -> Option<(String, u32)> {
+    let (target, args, cached_size) = apps::link_command(link).ok()?;
+    target.as_os_str().eq_ignore_ascii_case(program.as_os_str()).then_some((args, cached_size))
+}
+
 fn startup_args(link: &Path, program: &Path) -> Option<String> {
-    let (target, args) = apps::link_command(link).ok()?;
-    target.as_os_str().eq_ignore_ascii_case(program.as_os_str()).then_some(args)
+    startup_target(link, program).map(|(args, _)| args)
+}
+
+/// MSI replaces smooth.exe in place. A shortcut made for a previous binary can still have the right path and arguments.
+fn stale_shortcut(link: &Path, program: &Path, cached_size: u32) -> bool {
+    let Ok(binary) = program.metadata() else { return false };
+    if cached_size != 0 && cached_size != binary.len() as u32 {
+        return true;
+    }
+    let modified = |path: &Path| path.metadata().ok()?.modified().ok();
+    modified(link).zip(binary.modified().ok()).is_some_and(|(saved, built)| saved < built)
 }
 
 fn write_startup(link: &Path, program: &Path) -> Done {
@@ -77,10 +91,11 @@ pub fn restore_autostart(opted_in: bool) -> bool {
 }
 
 fn repair_startup(link: &Path, program: &Path, opted_in: bool) -> bool {
-    match startup_args(link, program).as_deref() {
-        Some(STARTUP) => true,
+    let target = startup_target(link, program);
+    match target.as_ref().map(|(args, size)| (args.as_str(), *size)) {
+        Some((STARTUP, size)) => !stale_shortcut(link, program, size) || write_startup(link, program).is_ok(),
         // Versions through 1.0.7 started the installed copy with no arguments.
-        Some("") => write_startup(link, program).is_ok(),
+        Some(("", _)) => write_startup(link, program).is_ok(),
         _ if opted_in => write_startup(link, program).is_ok(),
         _ => false,
     }
@@ -499,6 +514,22 @@ mod tests {
         apps::write_link(&link, &program.to_string_lossy(), "", "Smooth Pro").unwrap();
         assert!(repair_startup(&link, &program, false));
         assert_eq!(startup_args(&link, &program).as_deref(), Some(STARTUP));
+        // Replace the binary without changing the path, as an MSI upgrade does.
+        let upgraded = dir.join("smooth.exe");
+        std::fs::write(&upgraded, b"first").unwrap();
+        write_startup(&link, &upgraded).unwrap();
+        std::fs::write(&upgraded, b"second generation").unwrap();
+        let earlier = std::time::SystemTime::now() - Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&link).unwrap().set_modified(earlier).unwrap();
+        assert!(stale_shortcut(&link, &upgraded, 5));
+        assert!(repair_startup(&link, &upgraded, true));
+        let (args, size) = startup_target(&link, &upgraded).unwrap();
+        assert_eq!(args, STARTUP);
+        assert!(!stale_shortcut(&link, &upgraded, size));
+        let saved = std::fs::metadata(&link).unwrap().modified().unwrap();
+        assert!(repair_startup(&link, &upgraded, true));
+        assert_eq!(std::fs::metadata(&link).unwrap().modified().unwrap(), saved);
+        std::fs::remove_file(&upgraded).unwrap();
         std::fs::remove_file(&link).unwrap();
         std::fs::remove_dir(dir).unwrap();
         unsafe { windows::Win32::System::Com::CoUninitialize() };

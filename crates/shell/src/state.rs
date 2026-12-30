@@ -80,6 +80,7 @@ pub enum Menu {
     Volume,
     Battery,
     Clock,
+    Tools,
     Power,
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
@@ -242,6 +243,8 @@ pub enum Act {
     /// Copy it and put it where the user was writing.
     Paste(u64),
     StashCopy(u64),
+    ReadImage(u64),
+    ShowQr(u64),
     StashPin(u64),
     StashDelete(u64),
     StashClear,
@@ -324,6 +327,16 @@ pub struct Hit {
     /// Further things to do: glyph, name, action.
     pub more: Vec<(char, &'static str, Act)>,
     pub score: i32,
+}
+
+/// One occurrence in the selected day's calendar. Local events can be deleted by index.
+pub struct AgendaItem<'a> {
+    pub start: i64,
+    pub end: i64,
+    pub title: &'a str,
+    pub place: &'a str,
+    pub own: Option<usize>,
+    pub link: Option<&'a str>,
 }
 
 #[derive(Clone, Debug)]
@@ -506,6 +519,7 @@ pub struct State {
     pub stats: os::stats::Stats,
     pub sampled: BTreeMap<Island, i64>,
     pub cpu: VecDeque<f32>,
+    pub gpu: smooth_core::gpu::Past,
     pub ram: VecDeque<f32>,
     pub cpu_hot: bool,
     pub ram_hot: bool,
@@ -557,6 +571,8 @@ pub struct State {
     pub results: Vec<Hit>,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
+    pub qr: Option<(u64, smooth_core::qr::Code)>,
+    pub reading_image: bool,
     pub sort: Sort,
     /// Which of them, in search, in that list and in the switcher.
     pub selected: usize,
@@ -620,6 +636,7 @@ impl State {
             stats: Default::default(),
             sampled: BTreeMap::new(),
             cpu: Default::default(),
+            gpu: Default::default(),
             ram: Default::default(),
             cpu_hot: false,
             ram_hot: false,
@@ -662,6 +679,8 @@ impl State {
             start: Default::default(),
             results: vec![],
             clips: vec![],
+            qr: None,
+            reading_image: false,
             sort: Sort::All,
             selected: 0,
             screen_day: 0,
@@ -893,6 +912,15 @@ impl State {
             push(&mut self.cpu, stats.cpu);
             self.cpu_hot = trigger(self.cpu_hot, stats.cpu, widgets.cpu_threshold);
         }
+        if read.gpu {
+            self.gpu.next(stats.gpus.iter().map(|card| (card.id, card.load)), 60);
+            if stats.gpus.is_empty() {
+                self.sampled.remove(&Island::Gpu);
+            } else {
+                self.sampled.insert(Island::Gpu, now);
+            }
+            self.stats.gpus = stats.gpus;
+        }
         if read.memory {
             self.sampled.insert(Island::Memory, now);
             self.stats.mem_used = stats.mem_used;
@@ -948,7 +976,9 @@ impl State {
     pub fn widget_ready(&self, monitor: isize, i: Island) -> bool {
         let prefs = &self.cfg.bar.widgets;
         match i {
-            Island::Memory if self.cfg.bar.resource_cluster => [Island::Cpu, Island::Memory, Island::Disk, Island::Network].iter().any(|&i| self.metric_on(monitor, i)) || self.cluster_ai(monitor),
+            Island::Memory if self.cfg.bar.resource_cluster => {
+                [Island::Cpu, Island::Memory, Island::Gpu, Island::Disk, Island::Network].iter().any(|&i| self.metric_on(monitor, i)) || self.cluster_ai(monitor)
+            }
             Island::Media => !self.cfg.context.presentation && self.track.as_ref().is_some_and(|t| t.playing || prefs.keep_paused),
             Island::Timer => self.timer.is_some() || prefs.keep_timer,
             Island::Disk => !prefs.hide_absent || self.disk().is_some(),
@@ -1032,18 +1062,25 @@ impl State {
     fn next_event(&self) -> Option<usize> {
         self.events.iter().position(|e| !e.all_day && e.start >= self.now - 300 && e.start <= self.now + 3600)
     }
-    /// Events of one day, own ones included, in order: start, end, title, place, index of an own event.
-    pub fn agenda(&self, day: Date) -> Vec<(i64, i64, String, String, Option<usize>)> {
+    /// The calendar grid only needs a count, so it can skip allocating and sorting the day's list.
+    pub fn appointments(&self, day: Date) -> impl Iterator<Item = AgendaItem<'_>> {
         let (a, b) = (day.at(0), day.add(1).at(0));
-        let mut v: Vec<_> = self
-            .events
-            .iter()
-            .filter(|e| e.start < b && e.end.max(e.start + 1) > a)
-            .map(|e| (if e.all_day { a } else { e.start }, if e.all_day { b } else { e.end }, e.title.clone(), e.place.clone(), None))
-            .collect();
-        v.extend(self.own.iter().enumerate().filter(|(_, e)| e.start >= a && e.start < b).map(|(i, e)| (e.start, e.start, e.title.clone(), String::new(), Some(i))));
-        v.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)));
-        v
+        let calendars = self.events.iter().filter(move |e| e.start < b && (e.start >= a || e.end > a)).map(move |e| AgendaItem {
+            start: if e.all_day { a } else { e.start },
+            end: if e.all_day { b } else { e.end },
+            title: &e.title,
+            place: &e.place,
+            own: None,
+            link: e.link.as_deref(),
+        });
+        let own =
+            self.own.iter().enumerate().filter(move |(_, e)| (a..b).contains(&e.start)).map(|(i, e)| AgendaItem { start: e.start, end: e.start, title: &e.title, place: "", own: Some(i), link: None });
+        calendars.chain(own)
+    }
+    pub fn agenda(&self, day: Date) -> Vec<AgendaItem<'_>> {
+        let mut items: Vec<_> = self.appointments(day).collect();
+        items.sort_by(|a, b| a.start.cmp(&b.start).then(a.title.cmp(b.title)));
+        items
     }
     pub fn unread(&self) -> usize {
         self.notes.len()
@@ -1121,7 +1158,7 @@ mod tests {
             st.volume_until = Some(until);
             st.shot = Some(Shot { id: 1, until, away: false });
             st.toast = Some(Toast {
-                note: os::notify::Note { id: 2, app: "Mail".into(), aumid: String::new(), title: "Test".into(), body: String::new(), at: 0, face: None, link: None },
+                note: os::notify::Note { id: 2, app: "Mail".into(), aumid: String::new(), title: "Test".into(), body: String::new(), at: 0, ..Default::default() },
                 until: until - Duration::from_secs(1),
                 to: To::Sender,
             });
@@ -1177,11 +1214,16 @@ mod tests {
     fn a_holiday_lasts_all_day() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: smooth_core::config::Lang::En, accent: None });
         let d = Date::new(2026, 12, 24);
-        st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true }];
+        st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true, link: None }];
         for day in [d, d.add(1)] {
             let v = st.agenda(day);
-            assert_eq!((v.len(), v[0].0, v[0].1), (1, day.at(0), day.add(1).at(0)));
+            assert_eq!((v.len(), v[0].start, v[0].end), (1, day.at(0), day.add(1).at(0)));
         }
         assert!(st.agenda(d.add(2)).is_empty());
+        st.own.push(OwnEvent { title: "Dentist".into(), start: d.at(540) });
+        st.events[0].link = Some("https://meet.google.com/abc".into());
+        let items = st.agenda(d);
+        assert_eq!(items[0].link, Some("https://meet.google.com/abc"));
+        assert_eq!((items[1].own, items[1].link), (Some(0), None));
     }
 }

@@ -7,7 +7,7 @@
 Smooth Pro takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one native program
 written in Rust, drawn by the compositor that Windows itself uses. No browser engine, no background service, no account.
 
-> **Smooth Pro 1.1.1** adds signed in-app MSI updates. From 1.1.0 or earlier, install the new MSI once to enable *Settings → Updates*.
+> **Smooth Pro 1.2.0** brings faster notifications, an optional GPU widget, Windows tools on Win+X and local clipboard encryption. It integrates selected changes from [Smooth 0.7.1](https://github.com/fursonek/smooth/releases/tag/v0.7.1).
 > [Download the latest Windows 11 x64 MSI](https://github.com/100dayvibecoding/smooth-pro/releases/latest) · [Release notes](CHANGELOG.md)
 
 ## Smooth Pro / Smooth Pro (English first)
@@ -21,7 +21,7 @@ Smooth Pro is a community modification of [Smooth by fursonek](https://github.co
 
 ### Tiếng Việt
 
-**Smooth Pro 1.1.1** hỗ trợ cập nhật ngay trong app. Từ 1.1.0 trở về trước, bạn cần cài MSI mới một lần. Vào **Cài đặt → Cập nhật** để kiểm tra bản mới, bật tải nền hoặc bỏ qua một phiên bản. Bạn chọn thời điểm cài. [Tải MSI cho Windows 11 x64](https://github.com/100dayvibecoding/smooth-pro/releases/latest) · [Ghi chú cập nhật](CHANGELOG.md)
+**Smooth Pro 1.2.0** tích hợp các thay đổi chọn lọc từ [Smooth 0.7.1](https://github.com/fursonek/smooth/releases/tag/v0.7.1). Thông báo đến nhanh hơn, **Win+X** mở công cụ Windows và **Win+V** hỗ trợ mã QR, đọc chữ trong ảnh và mã hóa lịch sử clipboard. Để theo dõi GPU, bật **Cài đặt → Widget → GPU**. [Tải MSI mới nhất cho Windows 11 x64](https://github.com/100dayvibecoding/smooth-pro/releases/latest) · [Ghi chú cập nhật](CHANGELOG.md)
 
 Smooth Pro là bản mod cộng đồng dựa trên [Smooth của fursonek](https://github.com/fursonek/smooth). Dự án giữ hướng tiếp cận native Windows của bản gốc và mở rộng các tùy chọn Taskbar, Home, appearance, widget, system tray, profile trình duyệt, folder icon, preset, context rule và cài đặt MSI.
 
@@ -31,12 +31,15 @@ Smooth Pro là bản mod cộng đồng dựa trên [Smooth của fursonek](http
 **Tên dự án hiện tại:** Smooth Pro.
 ## What it does
 
-**The bar** has one island per thing: apps, date and weather, memory, processor, disks, network, AI plan limits, GitHub
+**The bar** has one island per thing: apps, date and weather, memory, processor, GPU, disks, network, AI plan limits, GitHub
 activity, screen time, wallpaper. Drag islands and apps to reorder them. Icons grow under the pointer, windows show live
 previews that can be dragged to where the window should go, a program that wants you turns amber. It appears on every
 screen, at the bottom or at the top, with the system tray on the right. It can hide by itself, always or only
 while a window reaches it: touch the edge of the screen and it comes out from under the pointer, spreading to both
 sides.
+
+Enable *Settings → Widgets → GPU* to show load, graphics memory or temperature on the bar or in Resources.
+Choose a graphics card or follow the busiest one. If the driver has no temperature reading, the bar shows load.
 
 To keep maximised windows clear of Smooth Pro, enable *General → Replace the taskbar*, set
 *Taskbar → Hide by itself* to *Never* and turn on *Keep space for the bar*.
@@ -61,6 +64,7 @@ notifications or login codes, or taking screenshots. You can still open Home and
 
 **What you copied** opens with <kbd>Win</kbd>+<kbd>V</kbd>: texts, links, colours, files, and pictures you can actually see.
 Type to search, arrows to choose, and <kbd>Enter</kbd> puts it right where you were typing. What you use often can be kept for good.
+Select a link to show its QR code or a picture to extract text using Windows OCR. Set the history size and automatic expiry of unpinned items in *Settings → Privacy*.
 
 **A screenshot** flies into the pill and waits there for a few seconds. Drag it straight into a chat or a folder, or point at it for a
 closer look and draw on it. If you do nothing, it goes away by itself, and is in the list if you need it later.
@@ -99,6 +103,7 @@ and values for screen readers, and no movement when Windows is told to show no a
 | <kbd>Win</kbd>+<kbd>A</kbd> | quick settings |
 | <kbd>Win</kbd>+<kbd>B</kbd> | focus background apps. Use arrows to choose an icon, <kbd>Enter</kbd> to activate it, <kbd>Shift</kbd>+<kbd>F10</kbd> for its menu and <kbd>Esc</kbd> to close |
 | <kbd>Win</kbd>+<kbd>N</kbd> | calendar, agenda and notifications |
+| <kbd>Win</kbd>+<kbd>X</kbd> | Windows tools and power options, also available by right-clicking Start |
 | <kbd>Win</kbd>+<kbd>Space</kbd> | switch keyboard layouts in Windows |
 | <kbd>Win</kbd>+<kbd>V</kbd> | what you copied; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> copies it without pasting, <kbd>Ctrl</kbd>+<kbd>P</kbd> keeps it, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> shows only pictures, texts or files |
 | <kbd>Alt</kbd>+<kbd>Tab</kbd> | windows |
@@ -203,11 +208,14 @@ Other network features depend on what you enable.
 | New versions | A public request for the latest release and, when downloading, its assets on [GitHub](https://github.com/100dayvibecoding/smooth-pro/releases) |
 | Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
 | GitHub activity | your public contributions page, once you enter a user name |
-| Calendars | the `.ics` addresses you add |
+| Calendars | the HTTPS calendar addresses you add. Local `.ics` files are read on the PC |
 | AI plan limits | the `https://` addresses you add, plus Google quota checks through `agy` if you enable Antigravity |
 
-Login codes are found by looking at notifications on your computer, and stay there. The clipboard list, pictures included, is
-a folder on your computer and nothing else. It can be switched off, and leaves out what password managers mark as private.
+Login codes are found in local notifications. Clipboard history can be switched off and skips items marked private by password managers.
+Smooth Pro uses Windows DPAPI for the current Windows account to encrypt the history list and new clipboard pictures on disk.
+Existing history is migrated automatically. Older PNGs stay readable. Opening, editing, revealing or dragging a picture as a file
+leaves a regular PNG on disk so other apps can keep using it.
+
 Smooth Pro reads T3 Code and Codex limits from local files. After you connect Claude Code, it reads the status line
 and checks for a recent local `/usage` report for the signed-in account. For optional Antigravity checks, the CLI
 handles sign-in and Smooth Pro keeps the latest quota reading in memory.

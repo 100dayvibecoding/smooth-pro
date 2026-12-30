@@ -1,5 +1,31 @@
 # Changes
 
+## 1.2.0 — Notifications, GPU and clipboard tools
+
+### English
+
+Smooth Pro 1.2.0 for Windows 11 x64 incorporates selected changes from fursonek’s [Smooth 0.7.0](https://github.com/fursonek/smooth/releases/tag/v0.7.0) and [0.7.1](https://github.com/fursonek/smooth/releases/tag/v0.7.1).
+
+- **Notifications.** Home picks up new alerts sooner. Clicking a supported Discord or Electron notification opens the relevant conversation. Dismissed alerts stay dismissed.
+- **GPU.** Enable **Settings → Widgets → GPU** to see load, VRAM or temperature on the Taskbar or in Resources. Choose a card or follow the busiest one. The widget shows load when the driver lacks temperature data. Open details to see which apps use the GPU.
+- **Clipboard.** In **Win+V**, show a QR code for a copied link or extract text from a picture with Windows OCR. Set history size and expiry for unpinned items under **Privacy**.
+- **Local storage.** Windows DPAPI encrypts the history list and new clipboard pictures for your Windows account. The list migrates automatically. Older PNGs stay readable. Opening, editing, revealing or dragging a picture as a file leaves it as a regular PNG.
+- **Start.** Press **Win+X** or right-click Start for Windows tools. Search includes Desktop shortcuts and executable names and tolerates typos and missing accents.
+- **Calendar and timers.** Add a local `.ics` file or an HTTPS calendar, view recurring meetings across time zones and open supported meeting links. Active timers and focus sessions resume after a restart.
+- **Taskbar and startup.** Improve the handoff to Explorer and the Show desktop button. Refresh outdated Startup shortcuts after MSI upgrades while respecting Windows startup preferences.
+
+### Tiếng Việt
+
+Smooth Pro 1.2.0 cho Windows 11 x64 tích hợp các thay đổi chọn lọc từ [Smooth 0.7.0](https://github.com/fursonek/smooth/releases/tag/v0.7.0) và [0.7.1](https://github.com/fursonek/smooth/releases/tag/v0.7.1) của fursonek.
+
+- **Thông báo.** Home nhận thông báo sớm hơn. Bấm vào thông báo Discord hoặc ứng dụng Electron có hỗ trợ để mở đúng cuộc trò chuyện. Thông báo đã đóng sẽ không hiện lại.
+- **GPU.** Bật **Cài đặt → Widget → GPU** để xem tải GPU, VRAM hoặc nhiệt độ trên Taskbar hoặc trong Cụm tài nguyên. Bạn có thể chọn một card hoặc theo dõi card bận nhất. Nếu driver thiếu dữ liệu nhiệt độ, widget hiển thị tải GPU. Mở chi tiết để xem app nào đang dùng GPU.
+- **Clipboard.** Trong **Win+V**, tạo mã QR từ link đã copy hoặc dùng Windows OCR để lấy chữ từ ảnh. Vào **Quyền riêng tư** để chọn số mục lưu và thời gian tự xóa các mục chưa ghim.
+- **Lưu trữ.** Windows DPAPI mã hóa danh sách lịch sử và ảnh clipboard mới theo tài khoản Windows. App tự chuyển đổi danh sách cũ. Ảnh PNG cũ vẫn đọc được. Khi bạn mở, sửa, hiện ảnh trong Explorer hoặc kéo ảnh ra dưới dạng file, ảnh đó được lưu thành PNG thông thường.
+- **Start.** Nhấn **Win+X** hoặc bấm chuột phải vào Start để mở công cụ Windows. Tìm kiếm hỗ trợ shortcut trên Desktop, tên file chạy, từ gõ sai và tiếng Việt không dấu.
+- **Lịch và hẹn giờ.** Thêm file `.ics` trên máy hoặc lịch HTTPS, xem cuộc họp lặp lại theo múi giờ và mở link họp được hỗ trợ. Bộ đếm giờ và phiên tập trung đang chạy sẽ tiếp tục sau khi khởi động lại.
+- **Taskbar và Startup.** Cải thiện cách Smooth Pro phối hợp với Explorer và nút Hiện desktop. App làm mới shortcut Startup đã cũ sau khi nâng cấp MSI và tôn trọng lựa chọn khởi động trong Windows.
+
 ## 1.1.1 — In-app MSI updates
 
 ### English

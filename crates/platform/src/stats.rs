@@ -25,6 +25,7 @@ pub struct Disk {
 pub struct Stats {
     /// 0–1.
     pub cpu: f32,
+    pub gpus: Vec<crate::gpu::Gpu>,
     pub mem_used: u64,
     pub mem_total: u64,
     pub disks: Vec<Disk>,
@@ -36,6 +37,7 @@ pub struct Stats {
 pub struct Process {
     pub exe: String,
     pub cpu: f32,
+    pub gpu: f32,
     pub memory: u64,
 }
 
@@ -179,7 +181,7 @@ impl Sampler {
                                 o.cpu += cpu;
                                 o.memory += c.PrivateUsage as u64;
                             }
-                            None => out.push(Process { exe, cpu, memory: c.PrivateUsage as u64 }),
+                            None => out.push(Process { exe, cpu, gpu: 0.0, memory: c.PrivateUsage as u64 }),
                         }
                     }
                 }

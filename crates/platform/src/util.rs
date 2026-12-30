@@ -1,5 +1,6 @@
 //! Small helpers shared by the other modules.
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -23,6 +24,14 @@ pub fn id(h: HWND) -> isize {
 pub fn text(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap_or(buf.len())])
 }
+pub fn read(path: impl AsRef<Path>) -> Option<String> {
+    read_up_to(path.as_ref(), 8 << 20)
+}
+fn read_up_to(path: &Path, most: u64) -> Option<String> {
+    let mut b = vec![];
+    std::fs::File::open(path).ok()?.take(most + 1).read_to_end(&mut b).ok()?;
+    (b.len() as u64 <= most).then(|| String::from_utf8_lossy(&b).into_owned())
+}
 /// Take over a string allocated by COM.
 pub fn take(p: PWSTR) -> String {
     unsafe {
@@ -43,12 +52,16 @@ pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join(smooth_core::APP)
 }
-/// Use the system copy of Windows Installer independently of the working directory and PATH.
-pub fn system_installer() -> Option<PathBuf> {
+/// Resolve Windows tools independently of the working directory and PATH.
+pub fn system_dir() -> Option<PathBuf> {
     use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
     let mut dir = [0u16; 512];
     let n = unsafe { GetSystemDirectoryW(Some(&mut dir)) } as usize;
-    (n > 0 && n < dir.len()).then(|| PathBuf::from(String::from_utf16_lossy(&dir[..n])).join("msiexec.exe"))
+    (n > 0 && n < dir.len()).then(|| PathBuf::from(String::from_utf16_lossy(&dir[..n])))
+}
+
+pub fn system_installer() -> Option<PathBuf> {
+    Some(system_dir()?.join("msiexec.exe"))
 }
 
 pub fn now() -> i64 {
@@ -169,6 +182,15 @@ pub fn short_path(p: &std::path::Path) -> String {
     } else {
         text(&b[..n])
     }
+}
+
+/// Whether decimals are written with a comma, as the region settings of Windows have it.
+pub fn decimal_comma() -> bool {
+    reg_text(HKEY_CURRENT_USER, r"Control Panel\International", "sDecimal").is_some_and(|d| d == ",")
+}
+/// Whether points part the thousands of a number there.
+pub fn thousand_points() -> bool {
+    reg_text(HKEY_CURRENT_USER, r"Control Panel\International", "sThousand").is_some_and(|d| d == ".")
 }
 
 /// Choices the user made in Windows that the shell follows.

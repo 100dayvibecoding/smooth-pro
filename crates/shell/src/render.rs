@@ -99,6 +99,10 @@ pub fn run(args: &[String]) -> Result<()> {
         if has("nopopups") {
             st.cfg.bar.home_tile.transient = smooth_core::config::Popups::Off;
         }
+        if has("gpu") {
+            st.cfg.bar.toggle_resource(Island::Gpu);
+            st.editor.widget = Some(Island::Gpu);
+        }
         if has("cluster") {
             st.cfg.bar.resource_cluster = true;
         }
@@ -290,7 +294,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Update
         }
-        "clips" | "clips-pictures" | "clips-search" | "clips-empty" | "shot" | "pill-shot" => {
+        "clips" | "clips-qr" | "clips-pictures" | "clips-search" | "clips-empty" | "shot" | "pill-shot" => {
             copy(st);
             if name.ends_with("pictures") {
                 st.sort = Sort::Pictures;
@@ -304,6 +308,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.field = Some(Field::Clips);
             st.clips = st.stash.find(st.draft(Field::Clips), st.sort);
             st.selected = st.newest();
+            if name == "clips-qr" {
+                if let Some((index, id, url)) = st.clips.iter().enumerate().find_map(|(n, &id)| Some((n, id, st.stash.get(id)?.link()?))) {
+                    st.selected = index;
+                    st.qr = smooth_core::qr::code(url).map(|q| (id, q));
+                }
+            }
             match name {
                 "shot" => What::Shot,
                 "pill-shot" => {
@@ -398,6 +408,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
         "menu" => What::Menu(Menu::App("Notes".into())),
+        "menu-tools" => What::Menu(Menu::Tools),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
         "tip" => What::Tip("Visual Studio Code".into()),
@@ -886,13 +897,21 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.plans = vec![os::power::Plan { id: 1, name: "Balanced".into(), active: true }, os::power::Plan { id: 2, name: "High performance".into(), active: false }];
     const GB: u64 = 1 << 30;
     let disk = |letter, label: &str, free, total, busy| os::stats::Disk { letter, label: label.into(), free: free * GB, total: total * GB, busy };
-    st.stats = os::stats::Stats { cpu: 0.41, mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953, 0.23), disk('D', "Games", 120, 1862, 0.04)], down: 1.4e6, up: 9.2e4 };
+    st.stats = os::stats::Stats {
+        cpu: 0.41,
+        gpus: vec![os::gpu::Gpu { id: 1, name: "NVIDIA GeForce RTX 4060".to_owned(), load: 0.36, used: 3 * GB, total: 8 * GB, celsius: Some(53.0) }],
+        mem_used: 27 * GB,
+        mem_total: 32 * GB,
+        disks: vec![disk('C', "", 296, 953, 0.23), disk('D', "Games", 120, 1862, 0.04)],
+        down: 1.4e6,
+        up: 9.2e4,
+    };
     st.cpu = (0..60).map(|i| 0.25 + 0.2 * (i as f32 * 0.35).sin().abs() + if i % 13 == 0 { 0.25 } else { 0.0 }).collect();
     st.ram = (0..60).map(|i| 0.65 + 0.16 * i as f32 / 60.0 + 0.04 * (i as f32 * 0.25).sin().abs()).collect();
     st.traffic = (0..60).map(|i| (6e5 + 5e5 * (i as f32 * 0.3).sin(), 1e5 + 8e4 * (i as f32 * 0.5).cos())).collect();
     st.top = [("explorer", 0.12, 900), ("notepad", 0.06, 420), ("regedit", 0.02, 300), ("write", 0.01, 210), ("hh", 0.01, 120), ("splwow64", 0.0, 80)]
         .iter()
-        .map(|p| os::stats::Process { exe: format!(r"C:\Windows\{}.exe", p.0), cpu: p.1, memory: p.2 << 20 })
+        .map(|p| os::stats::Process { exe: format!(r"C:\Windows\{}.exe", p.0), cpu: p.1, gpu: p.1 * 1.5, memory: p.2 << 20 })
         .collect();
     let utc = os::util::now();
     let note = |id, app: &str, aumid: &str, title: &str, body: &str, ago| os::notify::Note {
@@ -902,8 +921,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         title: title.into(),
         body: body.into(),
         at: utc - ago,
-        face: None,
-        link: None,
+        ..Default::default()
     };
     st.notes = vec![
         note(1, "Mail", "MSEdge", "Olek Kowal", "Are we still on for tomorrow? I can bring the prints.", 240),
@@ -920,8 +938,9 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     }
     st.stash.items[1].pinned = true;
     st.todos = [("Send the invoice", false), ("Water the plants", false), ("Book train tickets", true)].iter().map(|t| Todo { text: t.0.into(), done: t.1, day }).collect();
-    let ev = |t: &str, place: &str, d: i64, m: i64, len: i64| Event { title: t.into(), place: place.into(), start: day.add(d).at(m), end: day.add(d).at(m + len), all_day: false };
+    let ev = |t: &str, place: &str, d: i64, m: i64, len: i64| Event { title: t.into(), place: place.into(), start: day.add(d).at(m), end: day.add(d).at(m + len), all_day: false, link: None };
     st.events = vec![ev("Design review", "Small room", 0, 990, 45), ev("Dinner with Ola", "", 0, 1140, 90), ev("Dentist", "", 2, 600, 30), ev("Release day", "", 4, 540, 60)];
+    st.events[0].link = Some("https://meet.google.com/abc-defg-hij".into());
     st.own = vec![OwnEvent { title: "Call the bank".into(), start: day.at(17 * 60 + 30) }];
     st.weather = Some(Weather {
         temp: 17.0,
@@ -943,7 +962,10 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.diagnostics.screens = vec![(125, true, Reservation::Reserved), (150, false, Reservation::Reserved)];
     st.diagnostics.watches_devices = true;
     st.diagnostics.demand.bar(&st.cfg.bar, None);
-    for key in [Island::Cpu, Island::Memory, Island::Disk, Island::Network] {
+    for &load in &st.cpu {
+        st.gpu.next(std::iter::once((1, load)), 60);
+    }
+    for key in [Island::Cpu, Island::Gpu, Island::Memory, Island::Disk, Island::Network] {
         st.sampled.insert(key, utc - 2);
     }
     st.readings.configure(&st.cfg.ai, true);
