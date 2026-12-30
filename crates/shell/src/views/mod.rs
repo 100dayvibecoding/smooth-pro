@@ -105,7 +105,7 @@ pub fn topics(st: &State, w: &What) -> u32 {
         What::Code => PILL | VIEW,
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
         What::Shot => PILL | LISTS | ICONS | VIEW,
-        What::Update => UPDATE | VIEW,
+        What::Update => UPDATE | VIEW | POWER,
         What::Switcher => VIEW | ICONS | EDIT,
         What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER,
         What::Weather => WEATHER,
@@ -119,6 +119,7 @@ pub fn topics(st: &State, w: &What) -> u32 {
         }
         What::Settings(Page::Widgets) => VIEW | EDIT | ICONS | STATS | LIMITS | PLAYERS | MEDIA,
         What::Settings(Page::Diagnostics) => VIEW | EDIT | ICONS | CLOCK | STATS | NET | LIMITS,
+        What::Settings(Page::Updates) => VIEW | EDIT | ICONS | UPDATE | POWER,
         What::Settings(Page::Ai | Page::Alerts) => VIEW | EDIT | ICONS | CLOCK | LIMITS,
         What::Settings(Page::SystemTray) => VIEW | EDIT | ICONS | TRAY | CLOCK | SECONDS | NET,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,

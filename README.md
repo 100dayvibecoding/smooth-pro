@@ -7,7 +7,7 @@
 Smooth Pro takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one native program
 written in Rust, drawn by the compositor that Windows itself uses. No browser engine, no background service, no account.
 
-> **Smooth Pro 1.1.0** adds Start folders, per-device Bluetooth batteries, resource details and preset comparison.
+> **Smooth Pro 1.1.1** adds signed in-app MSI updates. From 1.1.0 or earlier, install the new MSI once to enable *Settings → Updates*.
 > [Download the latest Windows 11 x64 MSI](https://github.com/100dayvibecoding/smooth-pro/releases/latest) · [Release notes](CHANGELOG.md)
 
 ## Smooth Pro / Smooth Pro (English first)
@@ -21,7 +21,7 @@ Smooth Pro is a community modification of [Smooth by fursonek](https://github.co
 
 ### Tiếng Việt
 
-**Smooth Pro 1.1.0** bổ sung thư mục trong Start, pin riêng cho từng thiết bị Bluetooth, chi tiết tài nguyên và so sánh preset. [Tải MSI cho Windows 11 x64](https://github.com/100dayvibecoding/smooth-pro/releases/latest) · [Ghi chú cập nhật](CHANGELOG.md)
+**Smooth Pro 1.1.1** hỗ trợ cập nhật ngay trong app. Từ 1.1.0 trở về trước, bạn cần cài MSI mới một lần. Vào **Cài đặt → Cập nhật** để kiểm tra bản mới, bật tải nền hoặc bỏ qua một phiên bản. Bạn chọn thời điểm cài. [Tải MSI cho Windows 11 x64](https://github.com/100dayvibecoding/smooth-pro/releases/latest) · [Ghi chú cập nhật](CHANGELOG.md)
 
 Smooth Pro là bản mod cộng đồng dựa trên [Smooth của fursonek](https://github.com/fursonek/smooth). Dự án giữ hướng tiếp cận native Windows của bản gốc và mở rộng các tùy chọn Taskbar, Home, appearance, widget, system tray, profile trình duyệt, folder icon, preset, context rule và cài đặt MSI.
 
@@ -167,8 +167,14 @@ To try the installed program beside the Windows taskbar, run the following in Po
 & "$env:LOCALAPPDATA\Programs\Smooth Pro\smooth.exe" --try
 ```
 
-Quit Smooth from its bar menu before installing a newer MSI. Use *Settings → Apps → Installed apps → Smooth Pro*
-to remove it. Settings, to-dos and events live in `%LOCALAPPDATA%\Smooth Pro` and survive upgrades and removal.
+Under *Settings → Updates*, choose **Check now** and **See what is new**. **Update now** downloads the MSI, checks its size,
+SHA-256 and detached signature and installs it. Closing the panel while it downloads defers installation. With optional background
+downloads enabled, choose **Install now** when ready. Smooth Pro saves a settings backup in `backups\config-before-update.toml`,
+restores the Windows taskbar, and reopens after Windows Installer finishes. Restart Windows if the installer requests it.
+
+For a manual upgrade, quit Smooth Pro and run the newer MSI. The updater uses the accompanying `.msi.sig` file automatically.
+Use *Settings → Apps → Installed apps → Smooth Pro* to remove it. Settings, to-dos and events live in
+`%LOCALAPPDATA%\Smooth Pro` and survive upgrades and removal.
 
 ## What it costs
 
@@ -188,13 +194,13 @@ time at rest comes from reading the load for the islands every two seconds, and 
 
 ## Privacy
 
-There is no telemetry and no account. The MSI build uses Windows Installer for upgrades. Standalone builds can check GitHub
-for new versions a few times a day. Turn that off under *Settings → About*. GitHub receives an address and the name of the
-program. Other network features depend on what you enable.
+There is no telemetry and no account. Smooth Pro checks GitHub for stable releases after startup and every six hours by default.
+Turn off automatic checks under *Settings → Updates*. GitHub receives your network address and the app name and version.
+Other network features depend on what you enable.
 
 | | |
 |---|---|
-| New versions | nothing about you or your computer, to [GitHub](https://github.com/100dayvibecoding/smooth-pro/releases) |
+| New versions | A public request for the latest release and, when downloading, its assets on [GitHub](https://github.com/100dayvibecoding/smooth-pro/releases) |
 | Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |

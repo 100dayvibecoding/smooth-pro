@@ -19,6 +19,9 @@ fn results(query: &str) -> Vec<(Page, &'static str, Option<Island>)> {
     };
     use Page::*;
     for (p, name, keywords) in [
+        (Updates, "Updates", "update release version phiên bản cập nhật tải về MSI GitHub aktualizacje"),
+        (Updates, "Check automatically", "automatic updates tự kiểm tra cập nhật tự động"),
+        (Updates, "Update notifications", "notification thông báo cập nhật"),
         (Diagnostics, "Diagnostics", "chẩn đoán kiểm tra lỗi báo cáo startup taskbar build windows dpi status diagnostyka"),
         (Look, "Background opacity", "độ mờ trong suốt transparency kính nền alpha przezroczystość"),
         (Look, "Background colour", "màu nền color HEX tint"),
@@ -91,6 +94,9 @@ fn results(query: &str) -> Vec<(Page, &'static str, Option<Island>)> {
     ] {
         add(p, name, keywords, None);
     }
+    if cfg!(feature = "msi") {
+        add(Updates, "Download in the background", "auto download tải nền MSI cập nhật", None);
+    }
     add(Widgets, "Preferred player", "spotify nhạc ưu tiên nguồn phát player", Some(Island::Media));
     for &i in widget::TILES {
         let extra = match i {
@@ -133,6 +139,8 @@ fn common_queries_reach_their_controls() {
         ("tắt popup", "Home popups"),
         ("giu cho", "Keep space for the bar"),
         ("tu chay", "Start with Windows"),
+        ("cập nhật", "Updates"),
+        ("automatic updates", "Check automatically"),
         ("alt tab", "Alt+Tab"),
         ("agy", "Antigravity"),
         ("claude", "Claude Code"),

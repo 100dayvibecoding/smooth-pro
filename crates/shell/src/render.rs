@@ -284,7 +284,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "update" | "updating" | "updated" | "stuck" => {
             st.update = new_version(name != "updated");
             match name {
-                "updating" => st.update.stage = Stage::Fetching(0.46),
+                "updating" => st.update.stage = Stage::Fetching { progress: 0.46, install: true },
                 "stuck" => st.update.stage = Stage::Failed(tr("What arrived is not what was published").into()),
                 _ => {}
             }
@@ -312,6 +312,20 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 }
                 _ => What::Clips,
             }
+        }
+        "updates" | "updates-current" | "updates-cached" | "updates-skipped" | "updates-error" | "updates-progress" => {
+            st.update = new_version(name != "updates-current");
+            match name {
+                "updates-cached" => st.update.cached = true,
+                "updates-skipped" => st.update.memory.skipped = st.update.available()?.version.to_string(),
+                "updates-progress" => st.update.stage = Stage::Fetching { progress: 0.46, install: false },
+                "updates-error" => {
+                    st.update.release = None;
+                    st.update.stage = Stage::Failed(tr("GitHub does not answer").into());
+                }
+                _ => {}
+            }
+            What::Settings(Page::Updates)
         }
         "about" => {
             st.update = new_version(true);
@@ -566,8 +580,8 @@ fn new_version(newer: bool) -> Update {
         item("Notifications show the picture of whoever wrote."),
     ];
     let version = if newer { Version(own.0, own.1 + 1, 0) } else { own };
-    let release = Release { version, notes, url: String::new(), api: String::new(), size: 1, sum: String::new(), page: String::new() };
-    Update { release: Some(release), stage: Stage::Rest, looked: Some(Date::new(2026, 5, 14).at(16 * 60)) }
+    let release = Release { version, notes, url: String::new(), api: String::new(), size: 8_138_752, sum: String::new(), page: String::new() };
+    Update { release: Some(release), installable: true, looked: Some(Date::new(2026, 5, 14).at(16 * 60)), ..Update::default() }
 }
 
 fn agent(title: &str, phase: Phase) -> Agent {

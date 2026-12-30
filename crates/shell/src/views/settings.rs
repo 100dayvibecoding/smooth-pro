@@ -3,7 +3,6 @@ use crate::editor::{Command, Control, Swatch};
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::*;
-use smooth_core::date::minutes;
 use smooth_core::i18n::tr;
 use smooth_core::release::Version;
 use smooth_core::usage::Brand;
@@ -24,6 +23,7 @@ mod diagnostics;
 pub(crate) mod find;
 mod geometry;
 mod tray;
+mod updates;
 mod widget;
 
 fn page(p: Page) -> (char, &'static str) {
@@ -43,6 +43,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
         Page::Diagnostics => (g::SPEED, tr("Diagnostics")),
+        Page::Updates => (g::DOWNLOAD, tr("Updates")),
         Page::About => (g::INFO, tr("About")),
     }
 }
@@ -70,7 +71,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
         ui.p.icon(gl, q.cut_left(18.0), 15.0, if on { c.accent } else { c.dim });
         q.cut_left(11.0);
         ui.text(name, q, 13.0, if on { 600 } else { 400 }, c.text);
-        if x == Page::About && ui.st.update.newer().is_some() {
+        if x == Page::Updates && ui.st.update.newer().is_some() {
             ui.p.circle(r.right() - 14.0, r.cy(), 3.5, c.accent);
         }
     }
@@ -810,6 +811,7 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.section(tr("What goes online"));
             if cfg!(feature = "msi") {
+                l.note(tr("Automatic checks ask GitHub for the latest stable release. You can turn them off in Updates."));
                 l.note(tr("Optional online features include weather, calendars, GitHub activity, web searches and custom usage limits."));
             } else {
                 l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
@@ -818,24 +820,14 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::Diagnostics => diagnostics::rows(l),
+        Page::Updates => updates::rows(l),
         Page::About => {
             l.section(smooth_core::APP);
-            let u = &st.update;
             let title = format!("{} {}", tr("Version"), Version::own());
+            let detail = st.update.newer().map_or_else(|| tr("Stable releases").into(), |r| tr("Smooth Pro {} is available").replace("{}", &r.version.to_string()));
+            l.button(&title, &detail, tr("Updates"), Act::Open(What::Settings(Page::Updates)));
             if cfg!(feature = "msi") {
-                l.button(&title, tr("Managed by Windows Installer"), tr("Open Installed apps"), Act::Url("ms-settings:appsfeatures".into()));
-                l.button("GitHub Releases", tr("Install a newer MSI to update Smooth"), tr("Latest release"), Act::Url("https://github.com/100dayvibecoding/smooth-pro/releases/latest".into()));
-            } else {
-                let last = || u.looked.map_or(String::new(), |t| format!("{} {}", tr("looked at"), st.clock(minutes(t))));
-                match (&u.stage, u.newer()) {
-                    (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
-                    (_, Some(r)) => l.button(&title, &tr("Smooth {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
-                    (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
-                    (Stage::Failed(e), _) => l.button(&title, e, tr("Look again"), Act::LookForUpdate),
-                    (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),
-                    (Stage::Rest, None) => l.button(&title, "", tr("Look for a new one"), Act::LookForUpdate),
-                }
-                l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
+                l.button("MSI x64", tr("Managed by Windows Installer"), tr("Open Installed apps"), Act::Url("ms-settings:appsfeatures".into()));
             }
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button("Lobe Icons", "© 2023 LobeHub · MIT", tr("Copy licence"), Act::Copy(include_str!("../../res/LobeIcons.LICENSE.txt").into()));

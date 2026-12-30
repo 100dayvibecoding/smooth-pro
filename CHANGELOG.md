@@ -1,5 +1,29 @@
 # Changes
 
+## 1.1.1 — In-app MSI updates
+
+### English
+
+**[Download Smooth Pro 1.1.1 for Windows 11 x64 (MSI)](https://github.com/100dayvibecoding/smooth-pro/releases/download/v1.1.1/Smooth-Pro-1.1.1-x64.msi)**
+
+If you use 1.1.0 or earlier, install this MSI once to enable future updates inside Smooth Pro.
+
+- Open **Settings → Updates** to check for a stable release, review changes and see the download size. Skip a version or bring it back with **Show again**.
+- Smooth Pro checks GitHub after startup and every six hours by default. Automatic checks pause during games, presentations and low battery. You can turn off checks or Home notifications.
+- Background downloads are optional and off by default. Choose **Update now** to download and install, or **Install now** if the package is already verified. Close the panel during download to defer installation.
+- Smooth Pro checks the MSI size, SHA-256 and detached update signature. It backs up your settings, hands the desktop back to Windows and reopens after Windows Installer finishes.
+
+### Tiếng Việt
+
+**[Tải Smooth Pro 1.1.1 cho Windows 11 x64 (MSI)](https://github.com/100dayvibecoding/smooth-pro/releases/download/v1.1.1/Smooth-Pro-1.1.1-x64.msi)**
+
+Nếu đang dùng 1.1.0 hoặc cũ hơn, bạn cần cài MSI này một lần để nhận các bản cập nhật tiếp theo ngay trong app.
+
+- Vào **Cài đặt → Cập nhật** để kiểm tra bản ổn định, xem điểm mới và dung lượng tải. Bạn có thể bỏ qua một phiên bản rồi chọn **Hiện lại** khi cần.
+- Mặc định Smooth Pro kiểm tra GitHub sau khi mở app và mỗi 6 giờ. App tạm dừng tự kiểm tra khi chơi game, trình chiếu hoặc pin yếu. Bạn có thể tắt kiểm tra tự động hoặc thông báo trên ô Home.
+- Tải nền mặc định tắt. Chọn **Cập nhật ngay** để tải và cài, hoặc **Cài ngay** nếu gói đã được xác minh. Đóng bảng khi đang tải để cài sau.
+- Smooth Pro kiểm tra dung lượng MSI, SHA-256 và chữ ký riêng của bản cập nhật. App sao lưu cài đặt, trả lại Taskbar cho Windows và tự mở lại khi Windows Installer hoàn tất.
+
 ## 1.1.0 — Start folders, Taskbar controls and resource monitoring
 
 ### English

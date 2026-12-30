@@ -7,7 +7,7 @@ use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::ics::Event;
-use smooth_core::release::{Release, Version};
+use smooth_core::release::{Memory, Release, Version};
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::Task;
@@ -103,10 +103,11 @@ pub enum Page {
     Feeds,
     Privacy,
     Diagnostics,
+    Updates,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 16] = [
+    pub const ALL: [Page; 17] = [
         Page::General,
         Page::Look,
         Page::Bar,
@@ -122,6 +123,7 @@ impl Page {
         Page::Feeds,
         Page::Privacy,
         Page::Diagnostics,
+        Page::Updates,
         Page::About,
     ];
 }
@@ -298,6 +300,7 @@ pub enum Act {
     RefreshAntigravity,
     /// Ask for a new version now.
     LookForUpdate,
+    SkipUpdate,
     Update,
     ColorPicker,
     Quit,
@@ -361,24 +364,42 @@ pub struct Update {
     pub stage: Stage,
     /// When GitHub answered last, in local time.
     pub looked: Option<i64>,
+    pub memory: Memory,
+    /// A matching, signed MSI is already on disk.
+    pub cached: bool,
+    pub installable: bool,
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Stage {
     #[default]
     Rest,
-    Looking,
-    Fetching(f32),
+    Looking {
+        manual: bool,
+    },
+    Fetching {
+        progress: f32,
+        install: bool,
+    },
     /// In place; this copy is about to end.
     Ready,
     Failed(String),
 }
 impl Update {
     /// A version newer than this one.
-    pub fn newer(&self) -> Option<&Release> {
+    pub fn available(&self) -> Option<&Release> {
         self.release.as_ref().filter(|r| r.version > Version::own())
     }
+    pub fn newer(&self) -> Option<&Release> {
+        self.available().filter(|r| Some(r.version) != Version::parse(&self.memory.skipped))
+    }
     pub fn busy(&self) -> bool {
-        matches!(self.stage, Stage::Fetching(_) | Stage::Ready)
+        matches!(self.stage, Stage::Looking { .. } | Stage::Fetching { .. } | Stage::Ready)
+    }
+    /// Reopening the panel must not reinstate an earlier click on Update now.
+    pub fn defer_install(&mut self) {
+        if let Stage::Fetching { install, .. } = &mut self.stage {
+            *install = false;
+        }
     }
 }
 
@@ -665,6 +686,12 @@ impl State {
     }
     pub fn quiet(&self) -> bool {
         self.cfg.alerts.do_not_disturb || self.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none())
+    }
+    pub fn low_power(&self) -> bool {
+        self.battery.is_some_and(|b| !b.plugged && (b.saver || b.percent <= 20))
+    }
+    pub fn update_notifications(&self) -> bool {
+        self.cfg.general.update_notifications && self.cfg.bar.home_tile.popups_enabled() && !self.cfg.context.presentation && !self.quiet()
     }
     pub fn today(&self) -> Date {
         Date::of(self.now)
@@ -1026,6 +1053,43 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_download_can_be_deferred_and_skipping_only_hides_one_version() {
+        let mut update = Update::default();
+        let version = Version(Version::own().0 + 1, 0, 0);
+        update.release = Some(Release { version, notes: vec![], url: String::new(), api: String::new(), size: 1, sum: String::new(), page: String::new() });
+        assert!(update.newer().is_some());
+        update.memory.skipped = version.to_string();
+        assert!(update.available().is_some() && update.newer().is_none());
+        update.release.as_mut().unwrap().version.2 += 1;
+        assert!(update.newer().is_some());
+        update.stage = Stage::Fetching { progress: 0.3, install: true };
+        update.defer_install();
+        assert!(update.busy());
+        assert_eq!(update.stage, Stage::Fetching { progress: 0.3, install: false });
+    }
+
+    #[test]
+    fn low_battery_saver_and_muted_notifications_are_respected() {
+        let mut st = State::new(Config::default(), os::util::system_look());
+        let b = os::power::Battery { percent: 20, plugged: false, charging: false, saver: false, minutes: None };
+        st.battery = Some(b);
+        assert!(st.low_power());
+        st.battery = Some(os::power::Battery { percent: 62, saver: true, ..b });
+        assert!(st.low_power());
+        st.battery = Some(os::power::Battery { plugged: true, ..b });
+        assert!(!st.low_power());
+        assert!(st.update_notifications());
+        st.cfg.general.update_notifications = false;
+        assert!(!st.update_notifications());
+        st.cfg.general.update_notifications = true;
+        st.cfg.alerts.do_not_disturb = true;
+        assert!(!st.update_notifications());
+        st.cfg.alerts.do_not_disturb = false;
+        st.cfg.context.presentation = true;
+        assert!(!st.update_notifications());
+    }
 
     #[test]
     fn a_partial_sample_preserves_inactive_graphs_and_thresholds() {

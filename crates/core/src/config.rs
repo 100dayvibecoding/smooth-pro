@@ -218,6 +218,9 @@ pub struct General {
     pub welcomed: bool,
     /// Ask GitHub for new versions.
     pub updates: bool,
+    pub update_notifications: bool,
+    /// Cache a verified MSI. Installing always needs a separate user action.
+    pub download_updates: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1062,6 +1065,8 @@ impl Default for General {
             week_starts_monday: true,
             welcomed: false,
             updates: true,
+            update_notifications: true,
+            download_updates: false,
         }
     }
 }
@@ -1524,6 +1529,17 @@ mod tests {
         let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
         assert!(saved.bar.middle_click_closes);
         assert!(!saved.bar.magnify);
+    }
+
+    #[test]
+    fn updates_respect_an_existing_opt_out_and_default_to_notifications_only() {
+        let defaults = Config::default().general;
+        assert!(defaults.updates && defaults.update_notifications && !defaults.download_updates);
+        let mut old = Config::parse("[general]\nupdates = false");
+        assert!(!old.general.updates && old.general.update_notifications && !old.general.download_updates);
+        old.general.download_updates = true;
+        old.general.update_notifications = false;
+        assert_eq!(Config::parse(&toml::to_string_pretty(&old).unwrap()).general, old.general);
     }
 
     #[test]

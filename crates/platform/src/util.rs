@@ -43,6 +43,13 @@ pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join(smooth_core::APP)
 }
+/// Use the system copy of Windows Installer independently of the working directory and PATH.
+pub fn system_installer() -> Option<PathBuf> {
+    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut dir = [0u16; 512];
+    let n = unsafe { GetSystemDirectoryW(Some(&mut dir)) } as usize;
+    (n > 0 && n < dir.len()).then(|| PathBuf::from(String::from_utf16_lossy(&dir[..n])).join("msiexec.exe"))
+}
 
 pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
@@ -335,6 +342,23 @@ pub fn sha256(b: &[u8]) -> String {
     let mut sum = [0u8; 32];
     let ok = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, b, &mut sum) }.is_ok();
     sum.iter().filter(|_| ok).map(|b| format!("{b:02x}")).collect()
+}
+/// Verify an IEEE P1363 signature with a Windows ECDSA P-256 public key blob.
+pub fn verify_p256(public: &[u8; 72], message: &[u8], signature: &[u8]) -> bool {
+    use windows::Win32::Security::Cryptography::*;
+    let mut digest = [0u8; 32];
+    let mut key = BCRYPT_KEY_HANDLE::default();
+    unsafe {
+        if signature.len() != 64 || BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, message, &mut digest).is_err() {
+            return false;
+        }
+        if BCryptImportKeyPair(BCRYPT_ECDSA_P256_ALG_HANDLE, None, BCRYPT_ECCPUBLIC_BLOB, &mut key, public, 0).is_err() {
+            return false;
+        }
+        let valid = BCryptVerifySignature(key, None, &digest, signature, BCRYPT_FLAGS(0)).is_ok();
+        let _ = BCryptDestroyKey(key);
+        valid
+    }
 }
 pub fn file_stem(path: &str) -> String {
     std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()

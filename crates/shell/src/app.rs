@@ -5,7 +5,7 @@ use crate::jobs::{self, Link, Loader, Msg};
 use crate::overlay::{in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
 use crate::state::*;
 use crate::surface::{Place, Poke, LEAP};
-use crate::update::Answer;
+use crate::update::{Answer, Outcome};
 use crate::views::topic;
 use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
@@ -14,7 +14,7 @@ use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, Config, Edge, Hide, Island, Lang, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
-use smooth_core::release::{Memory, News, Version};
+use smooth_core::release::{News, Version};
 use smooth_core::sampling::Demand;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
@@ -238,8 +238,6 @@ pub struct App {
     apps_at: Option<Instant>,
     /// How long to wait before each further look at them, the next one last.
     apps_again: Vec<u64>,
-    /// About updates, from one run to the next.
-    memory: Memory,
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
     quit: bool,
@@ -268,6 +266,8 @@ impl App {
         st.own = store::load(&file("events.json"));
         st.stash = store::load(&file("stash.json"));
         st.screen = store::load(&file("screen.json"));
+        st.update.memory = store::load(&crate::update::memory_file());
+        st.update.installable = !cfg!(feature = "msi") || crate::update::msi::can_install();
         st.battery = power::battery();
         let startup_restored = !run.trial && !run.hands_off && crate::install::restore_autostart(st.cfg.general.start_with_windows);
         st.autostart = startup_restored || crate::install::autostart();
@@ -341,7 +341,6 @@ impl App {
             reveal: false,
             apps_at: None,
             apps_again: vec![],
-            memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
             quit: false,
         };
@@ -769,13 +768,8 @@ impl App {
                 (self.agents_at, self.st.agents) = (None, None);
                 self.dirty |= topic::APPS | topic::PILL;
             }
-            Tick::Update => {
-                if self.st.cfg.general.updates && !self.st.update.busy() {
-                    crate::update::look(&self.link);
-                    self.after(Tick::Update, LOOK);
-                }
-            }
-            Tick::Clean if self.st.update.busy() => {}
+            Tick::Update => self.look_for_update(false),
+            Tick::Clean if self.st.update.busy() => self.after(Tick::Clean, 60_000),
             Tick::Clean => crate::update::clean(),
             Tick::Save => self.save(),
             Tick::Restyle => self.restyle(),
@@ -1202,24 +1196,12 @@ impl App {
             }
             Msg::Release(a) => self.newest(a),
             Msg::Fetched(v) => {
-                if st.update.busy() {
-                    st.update.stage = Stage::Fetching(v);
+                if let Stage::Fetching { progress, .. } = &mut st.update.stage {
+                    *progress = v;
                     self.dirty |= topic::UPDATE;
                 }
             }
-            Msg::Updated(Ok(())) => {
-                st.update.stage = Stage::Ready;
-                self.dirty |= topic::UPDATE;
-                self.keep_timer();
-                self.quit();
-            }
-            Msg::Updated(Err(e)) => {
-                if self.panel() != Some(&What::Update) {
-                    self.say(tr("That did not work"), &e);
-                }
-                self.st.update.stage = Stage::Failed(e);
-                self.dirty |= topic::UPDATE;
-            }
+            Msg::Updated(result) => self.finish_update(result),
             Msg::Agents(now) => {
                 if now != st.agents {
                     self.agents(now);
@@ -1379,6 +1361,7 @@ impl App {
         let _ = self.to.light.send(power::Cmd::Refresh);
     }
     pub fn start_over(&mut self) {
+        self.st.update.defer_install();
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
         self.grab = crate::input::Grab::None;
         self.st.editor.sliding = false;
@@ -1711,7 +1694,8 @@ impl App {
             self.after(Tick::Agents, 1000);
         }
         if self.st.cfg.general.updates {
-            self.after(Tick::Update, 1000);
+            let since = self.st.update.looked.map_or(LOOK, |t| util::local_now().saturating_sub(t).unsigned_abs().saturating_mul(1000));
+            self.after(Tick::Update, LOOK.saturating_sub(since).max(1000));
         }
         self.after(Tick::Limits, 1000);
         self.demand();
@@ -1836,6 +1820,9 @@ impl App {
 
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
+        if what != What::Update {
+            self.st.update.defer_install();
+        }
         if !matches!(what, What::Settings(_)) && self.st.editor.previewing() {
             self.cancel_design();
         }
@@ -1954,7 +1941,7 @@ impl App {
                     _ => {}
                 }
             }
-            What::Update if self.st.update.release.is_none() => self.look_for_update(),
+            What::Update if self.st.update.release.is_none() => self.look_for_update(true),
             What::Widget(Island::Apps) => {
                 self.st.drafts.remove(&Field::FindApp);
                 self.set_field(Some(Field::FindApp));
@@ -1991,6 +1978,7 @@ impl App {
     }
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
+        self.st.update.defer_install();
         if self.panel() == Some(&What::Start) {
             if matches!(self.grab, crate::input::Grab::Start(_)) {
                 win::capture(None);
@@ -2350,77 +2338,183 @@ impl App {
                 self.st.timer = Some(Timer { total: t.total, ends: Instant::now() + left, paused: t.paused.then_some(left), focus: t.focus });
             }
         }
-        if cfg!(feature = "msi") {
-            return;
-        }
-        let was = self.memory.clone();
+        let memory = &mut self.st.update.memory;
+        let was = memory.clone();
         let own = Version::own();
-        let news = self.memory.begin(own);
-        if self.memory != was {
-            crate::install::refresh();
-            let _ = store::save(&crate::update::memory_file(), &self.memory);
+        let news = memory.begin(own);
+        if *memory != was {
+            if !cfg!(feature = "msi") {
+                crate::install::refresh();
+            }
+            let _ = store::save(&crate::update::memory_file(), memory);
         }
         // Whoever has just updated may ask at once what is new. Otherwise there is no hurry, and maybe no network yet.
-        self.after(Tick::Update, if news == Some(News::Updated) { 1000 } else { 40_000 });
+        if self.st.cfg.general.updates && !self.run.hands_off {
+            self.after(Tick::Update, if news == Some(News::Updated) { 1000 } else { 40_000 });
+        }
         // By then the old copy has seen that this one is well.
         self.after(Tick::Clean, 40_000);
         let own = own.to_string();
         match news {
             Some(News::Updated) => self.say_update(&tr("Smooth is now {}").replace("{}", &own), tr("Click to see what is new")),
+            Some(News::Restart) => self.say_update(tr("Update installed"), tr("Restart Windows to finish the update")),
+            Some(News::Failed(v)) if cfg!(feature = "msi") => {
+                let message = tr("Windows Installer could not install {}").replace("{}", &v);
+                self.st.update.stage = Stage::Failed(message.clone());
+                self.say_update(&message, tr("Open Updates to try again"));
+            }
             Some(News::Failed(v)) => self.say_update(&tr("Smooth {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own)),
             None => {}
         }
     }
     /// A word about a version; a click on it shows more.
     fn say_update(&mut self, title: &str, body: &str) {
+        if self.game || !self.st.update_notifications() {
+            return;
+        }
         self.say(title, body);
         if let Some(t) = &mut self.st.toast {
             t.to = To::Update;
             t.until += Duration::from_secs(6);
         }
     }
-    pub fn look_for_update(&mut self) {
-        if !cfg!(feature = "msi") && !self.st.update.busy() {
-            self.st.update.stage = Stage::Looking;
-            self.dirty |= topic::UPDATE;
-            crate::update::look(&self.link);
+    pub fn look_for_update(&mut self, manual: bool) {
+        if !manual {
+            if !self.st.cfg.general.updates || self.run.hands_off || self.game {
+                return;
+            }
+            if self.st.low_power() || self.st.cfg.context.presentation || self.st.update.busy() {
+                self.later(Tick::Update, 15 * 60_000);
+                return;
+            }
         }
+        if self.st.update.busy() {
+            if let Stage::Looking { manual } = &mut self.st.update.stage {
+                *manual = true;
+            }
+            return;
+        }
+        self.st.update.stage = Stage::Looking { manual };
+        self.dirty |= topic::UPDATE;
+        crate::update::look(&self.link);
     }
     fn newest(&mut self, a: Answer) {
         let u = &mut self.st.update;
+        let Stage::Looking { manual } = u.stage else { return };
+        u.stage = Stage::Rest;
+        self.dirty |= topic::UPDATE;
+        if !manual && !self.st.cfg.general.updates {
+            return;
+        }
+        match a {
+            Answer::Newest { release, cached } => (u.release, u.cached) = (Some(release), cached),
+            Answer::Nothing => (u.release, u.cached) = (None, false),
+            Answer::Silence | Answer::Invalid => {
+                let invalid = matches!(a, Answer::Invalid);
+                if invalid || !u.cached {
+                    (u.release, u.cached) = (None, false);
+                }
+                u.stage = Stage::Failed(if invalid { tr("The release is incomplete or invalid") } else { tr("GitHub does not answer") }.into());
+                if self.st.cfg.general.updates {
+                    self.later(Tick::Update, 30 * 60_000);
+                }
+                return;
+            }
+        }
+        u.looked = Some(util::local_now());
+        if self.st.cfg.general.updates {
+            self.later(Tick::Update, LOOK);
+        }
+        // Told once for each version, and not while somebody wants quiet. A later look tells it then.
+        let Some(v) = self.st.update.newer().map(|r| r.version) else { return };
+        let looking = manual || matches!(self.panel(), Some(What::Update | What::Settings(Page::Updates)));
+        if (looking || !self.game && self.st.update_notifications()) && self.st.update.memory.tell(v) {
+            let _ = store::save(&crate::update::memory_file(), &self.st.update.memory);
+            if !looking {
+                self.say_update(&tr("Smooth Pro {} is available").replace("{}", &v.to_string()), tr("Click to see what is new"));
+            }
+        }
+        if cfg!(feature = "msi") && self.st.cfg.general.updates && self.st.cfg.general.download_updates && !self.st.update.cached && self.st.update.installable {
+            self.fetch_update(false);
+        }
+    }
+    pub fn skip_update(&mut self) {
+        let u = &mut self.st.update;
+        let Some(v) = u.available().map(|r| r.version) else { return };
         if u.busy() {
             return;
         }
-        let asked = u.stage == Stage::Looking;
-        u.stage = Stage::Rest;
-        match a {
-            Answer::Newest(r) => (u.release, u.looked) = (Some(r), Some(util::local_now())),
-            Answer::Nothing => u.looked = Some(util::local_now()),
-            Answer::Silence => {
-                if asked {
-                    u.stage = Stage::Failed(tr("GitHub does not answer").into());
-                }
-                self.later(Tick::Update, 30 * 60_000);
+        let mut memory = u.memory.clone();
+        memory.skipped = if u.newer().is_some() { v.to_string() } else { String::new() };
+        if store::save(&crate::update::memory_file(), &memory).is_ok() {
+            u.memory = memory;
+            if self.st.toast.as_ref().is_some_and(|t| t.to == To::Update) {
+                self.st.toast = None;
+                self.dirty |= topic::NOTES;
             }
+            if self.panel() == Some(&What::Update) {
+                self.close(false);
+            }
+        } else {
+            u.stage = Stage::Failed(tr("Could not save update preferences").into());
         }
         self.dirty |= topic::UPDATE;
-        // Told once for each version, and not while somebody wants quiet. A later look tells it then.
-        let Some(v) = self.st.update.newer().map(|r| r.version) else { return };
-        let looking = asked || matches!(self.panel(), Some(What::Update));
-        if (looking || !self.quiet() && !self.game) && self.memory.tell(v) {
-            let _ = store::save(&crate::update::memory_file(), &self.memory);
-            if looking {
-                return;
+    }
+    pub fn fetch_update(&mut self, install: bool) {
+        if self.st.update.busy() || self.game || self.st.low_power() || self.st.cfg.context.presentation || !self.st.update.installable {
+            return;
+        }
+        if let Some(release) = self.st.update.newer().cloned() {
+            self.st.update.stage = Stage::Fetching { progress: if self.st.update.cached { 1.0 } else { 0.0 }, install };
+            self.dirty |= topic::UPDATE;
+            crate::update::fetch(&self.link, release, self.run.trial, install);
+        }
+    }
+    fn finish_update(&mut self, result: std::result::Result<Outcome, String>) {
+        use std::io::Write;
+        self.dirty |= topic::UPDATE;
+        let result = result.and_then(|outcome| {
+            match outcome {
+                Outcome::Replaced => {
+                    let _ = self.keep_timer();
+                }
+                Outcome::Cached => {
+                    self.st.update.cached = true;
+                    self.st.update.stage = Stage::Rest;
+                    return Ok(());
+                }
+                Outcome::Prepared(mut helper) => {
+                    self.st.update.cached = true;
+                    let requested = matches!(self.st.update.stage, Stage::Fetching { install: true, .. });
+                    if !requested || self.game || self.st.low_power() || self.st.cfg.context.presentation || self.panel() != Some(&What::Update) {
+                        self.st.update.stage = Stage::Rest;
+                        return Ok(());
+                    }
+                    self.save();
+                    if self.st.editor.failed || self.st.editor.for_disk(&self.st.cfg).save(&file("backups/config-before-update.toml")).is_err() || self.keep_timer().is_err() {
+                        return Err(tr("Could not save your settings. Update paused.").into());
+                    }
+                    if helper.write_all(&[1]).is_err() {
+                        let _ = std::fs::remove_file(file("timer.json"));
+                        return Err(tr("Could not start the update").into());
+                    }
+                }
             }
-            self.say_update(&tr("Smooth {} is here").replace("{}", &v.to_string()), tr("Click to see what is new"));
+            self.st.update.stage = Stage::Ready;
+            self.quit();
+            Ok(())
+        });
+        if let Err(e) = result {
+            self.st.update.stage = Stage::Failed(e);
         }
     }
     /// A timer goes on in the next copy.
-    fn keep_timer(&self) {
+    fn keep_timer(&self) -> std::io::Result<()> {
         if let Some(t) = &self.st.timer {
             let t = KeptTimer { total: t.total, left: t.left().as_millis() as i64, at: util::now(), paused: t.paused.is_some(), focus: t.focus };
-            let _ = store::save(&file("timer.json"), &t);
+            store::save(&file("timer.json"), &t)?;
         }
+        Ok(())
     }
 
     fn timer_done(&mut self) {
@@ -2565,8 +2659,10 @@ impl App {
             self.limits();
             self.after(Tick::Limits, 0);
         }
-        if now.general.updates && !was.general.updates {
-            self.look_for_update();
+        if now.general.updates && (!was.general.updates || now.general.download_updates && !was.general.download_updates || now.general.language != was.general.language) {
+            self.later(Tick::Update, 1000);
+        } else if !now.general.updates {
+            self.cancel(Tick::Update);
         }
         if was.home.media_source != now.home.media_source {
             let _ = self.to.media.send(media::Cmd::Prefer(now.home.media_source.clone()));

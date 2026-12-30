@@ -476,17 +476,9 @@ impl App {
             Act::RefreshAi => self.refresh_limits(true),
             Act::RefreshPlan(id) => self.refresh_plan(&id),
             Act::RefreshAntigravity => self.refresh_antigravity(true),
-            Act::LookForUpdate => self.look_for_update(),
-            Act::Update => {
-                if cfg!(feature = "msi") {
-                    return;
-                }
-                if let (Some(r), false) = (self.st.update.newer().cloned(), self.st.update.busy()) {
-                    self.st.update.stage = Stage::Fetching(0.0);
-                    self.dirty |= topic::UPDATE;
-                    crate::update::fetch(&self.link, r, self.run.trial);
-                }
-            }
+            Act::LookForUpdate => self.look_for_update(true),
+            Act::SkipUpdate => self.skip_update(),
+            Act::Update => self.fetch_update(true),
             Act::ColorPicker => {
                 self.close(false);
                 crate::pick::colour(&self.link);

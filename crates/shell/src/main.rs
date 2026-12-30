@@ -72,6 +72,16 @@ fn main() {
         }
         "--guard" => guard::detach(arg(1).parse().unwrap_or(0)),
         "--watch" => guard::watch(arg(1).parse().unwrap_or(0)),
+        "--verify-update" if cfg!(feature = "msi") => {
+            if !update::msi::verify_package(std::path::Path::new(arg(1))) {
+                std::process::exit(1);
+            }
+        }
+        "--apply-update" if cfg!(feature = "msi") => {
+            if !update::msi::apply(arg(1), arg(2), arg(3) == "--try") {
+                std::process::exit(1);
+            }
+        }
         "--handover" if !cfg!(feature = "msi") => update::hand_over(arg(1).parse().unwrap_or(0), arg(2), &args[3.min(args.len())..]),
         "--restore" => taskbar::restore(),
         "--quit" if cfg!(feature = "msi") && !arg(1).is_empty() => {

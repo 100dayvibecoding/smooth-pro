@@ -117,7 +117,7 @@ pub fn set_autostart(on: bool) -> Done {
 fn folder(var: &str, rest: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(var).unwrap_or_default()).join(rest)
 }
-fn home() -> PathBuf {
+pub(crate) fn home() -> PathBuf {
     folder("LOCALAPPDATA", r"Programs\Smooth Pro")
 }
 fn shortcut() -> PathBuf {
@@ -129,6 +129,10 @@ pub fn stop(file: &Path) -> Done {
     if let Some(pid) = call(Call::Quit) {
         crate::guard::ended(pid, Duration::from_secs(10));
     }
+    wait_until_free(file)
+}
+
+pub(crate) fn wait_until_free(file: &Path) -> Done {
     // The detached watchdog finishes restoring Explorer after the main window exits.
     for _ in 0..60 {
         if !file.exists() || std::fs::OpenOptions::new().write(true).open(file).is_ok() {
